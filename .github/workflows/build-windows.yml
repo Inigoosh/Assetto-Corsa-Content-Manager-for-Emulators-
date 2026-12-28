@@ -1,5 +1,4 @@
-
-name: Build Windows EXE
+name: Build Assetto Corsa Content Manager
 
 on:
   workflow_dispatch:
@@ -9,28 +8,37 @@ on:
 jobs:
   build:
     runs-on: windows-latest
-
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set up x64 MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build Proton compatibility proxy
+        shell: pwsh
+        run: ./scripts/build_fix_proxy.ps1
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: '3.11'
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Build AC Content Manager
+      - name: Build manager
+        shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --windowed --onedir --name "Assetto Corsa Content Manager" ac_content_manager.py
+          pyinstaller --noconfirm --clean --windowed --onedir --name "Assetto Corsa Content Manager" --add-binary "fix_package\dbghelp.dll;fix_package" --add-data "fix_package\fonts;fix_package\fonts" ac_content_manager.py
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
           name: Assetto-Corsa-Content-Manager-Windows
-          path: "dist/Assetto Corsa Content Manager/"
+          path: 'dist/Assetto Corsa Content Manager/'
           if-no-files-found: error
