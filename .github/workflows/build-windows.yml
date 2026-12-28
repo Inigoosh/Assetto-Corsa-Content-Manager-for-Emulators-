@@ -12,6 +12,21 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Verify fix source assets
+        shell: pwsh
+        run: |
+          $required = @(
+            "scripts/build_fix_proxy.ps1",
+            "fix_source/proxy.cpp",
+            "fix_package/fonts/system/segoeui.ttf",
+            "fix_package/fonts/system/verdana.ttf",
+            "fix_package/fonts/system/verdanai.ttf",
+            "session_watcher.py"
+          )
+          foreach ($item in $required) {
+            if (!(Test-Path $item)) { throw "Required project file is missing: $item" }
+          }
+
       - name: Set up x64 MSVC
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -20,6 +35,11 @@ jobs:
       - name: Build Proton compatibility proxy
         shell: pwsh
         run: ./scripts/build_fix_proxy.ps1
+
+      - name: Verify compiled proxy
+        shell: pwsh
+        run: |
+          if (!(Test-Path "fix_package/dbghelp.dll")) { throw "Proxy build did not create fix_package/dbghelp.dll" }
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -31,28 +51,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify session watcher source
-        shell: pwsh
-        run: |
-          if (!(Test-Path "session_watcher.py")) {
-            throw "session_watcher.py is missing from the repository root."
-          }
+      - name: Compile-check Python sources
+        run: python -m py_compile ac_content_manager.py session_watcher.py
 
       - name: Build manager
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --windowed --onedir --name "Assetto Corsa Content Manager" --hidden-import session_watcher --add-binary "fix_package\\dbghelp.dll;fix_package" --add-data "fix_package\\fonts;fix_package\\fonts" ac_content_manager.py
+          pyinstaller --noconfirm --clean --windowed --onedir --name "Assetto Corsa Content Manager" --hidden-import session_watcher --add-binary "fix_package\dbghelp.dll;fix_package" --add-data "fix_package\fonts;fix_package\fonts" ac_content_manager.py
 
-      - name: Verify packaged files
+      - name: Verify build output
         shell: pwsh
         run: |
-          $app = "dist\\Assetto Corsa Content Manager"
-          if (!(Test-Path "$app\\Assetto Corsa Content Manager.exe")) {
-            throw "The manager executable was not produced."
-          }
-          if (!(Test-Path "$app\\_internal")) {
-            throw "PyInstaller's _internal folder is missing."
-          }
+          if (!(Test-Path "dist/Assetto Corsa Content Manager/Assetto Corsa Content Manager.exe")) { throw "Manager executable missing" }
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
