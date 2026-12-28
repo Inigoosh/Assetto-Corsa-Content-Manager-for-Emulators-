@@ -24,8 +24,8 @@ jobs:
 
       - name: Build executable
         run: |
-          pyinstaller --noconfirm --clean --windowed --name "Assetto Corsa Content Manager" ac_content_manager.py
-
+          pyinstaller --noconfirm --clean --console --onedir --debug=imports --collect-all PySide6 --collect-all shiboken6 --name "Assetto Corsa Content Manager" ac_content_manager.py
+          
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
