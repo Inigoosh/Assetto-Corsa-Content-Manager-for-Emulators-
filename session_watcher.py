@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from typing import Sequence
 
 
 def wait_for_process_exit(pid: int) -> bool:
@@ -38,13 +39,13 @@ def wait_for_process_exit(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Reopen AC Launcher Manager after Assetto Corsa exits."
+        description="Reopen Assetto Corsa Content Manager after Assetto Corsa exits."
     )
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--manager", required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not wait_for_process_exit(args.pid):
         return 2

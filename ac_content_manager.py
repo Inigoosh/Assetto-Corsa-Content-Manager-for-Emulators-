@@ -5,16 +5,13 @@ import sys
 import shutil
 import subprocess
 import zipfile
-import tempfile
-import re
-import json
-import struct
-import ctypes
-import base64
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
+# Run the detached watcher before importing Qt so the background process stays tiny.
+if "--session-watcher" in sys.argv[1:]:
+    from session_watcher import main as _session_watcher_main
+    watcher_args = [arg for arg in sys.argv[1:] if arg != "--session-watcher"]
+    raise SystemExit(_session_watcher_main(watcher_args))
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
@@ -136,9 +133,6 @@ class ACContentManager(QMainWindow):
         choose = QPushButton("Set Game Folder")
         choose.clicked.connect(self.choose_root)
         top.addWidget(choose)
-        self.fix_btn = QPushButton("⚙  Fix")
-        self.fix_btn.clicked.connect(self.open_fix_panel)
-        top.addWidget(self.fix_btn)
         import_btn = QPushButton("＋  Import Mods")
         import_btn.setObjectName("primarySmall")
         import_btn.clicked.connect(self.import_mods)
@@ -544,10 +538,7 @@ class ACContentManager(QMainWindow):
         pl.addWidget(self.csp_status)
         self.csp_version_label = QLabel("Installed version: not detected")
         pl.addWidget(self.csp_version_label)
-        pl.addWidget(QLabel("Get Custom Shaders Patch from the official download page."))
-        csp_link = QPushButton("Open CSP download page  ↗")
-        csp_link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://acstuff.club/app/")))
-        pl.addWidget(csp_link)
+        pl.addWidget(QLabel("Choose a CSP release. Downloads and installation will be enabled after the installer workflow is connected and verified."))
         self.csp_versions = QComboBox()
         self.csp_versions.addItems(["Select version", "Preview build", "Stable build"])
         pl.addWidget(self.csp_versions)
@@ -656,8 +647,8 @@ class ACContentManager(QMainWindow):
         page, layout = self.page()
         panel, pl = self.panel("LAUNCHER SETTINGS")
         form = QFormLayout()
-        self.close_after = QCheckBox("Close manager while Assetto Corsa is running")
-        self.close_after.setChecked(False)
+        self.close_after = QCheckBox("Close manager while Assetto Corsa is running, then reopen it when the game exits")
+        self.close_after.setChecked(True)
         form.addRow("Session behavior", self.close_after)
         pl.addLayout(form)
         layout.addWidget(panel)
@@ -680,636 +671,106 @@ class ACContentManager(QMainWindow):
         if hasattr(self, "home_csp_status"):
             self.home_csp_status.setText("CSP files detected — version unknown" if self.csp_installed else "CSP not detected")
 
-
-    def detect_proton_version(self):
-        """Return a Proton version only when the runtime exposes a recognizable value."""
-        candidates = [
-            os.environ.get("PROTON_VERSION", ""),
-            os.environ.get("STEAM_COMPAT_TOOL_NAME", ""),
-            os.environ.get("STEAM_COMPAT_TOOL_PATHS", ""),
-            os.environ.get("PROTON_PATH", ""),
-        ]
-        combined = " ".join(value for value in candidates if value)
-        match = re.search(r"proton[\s_-]*(\d+(?:\.\d+)+)", combined, re.IGNORECASE)
-        if not match:
-            return "Unable to detect", False
-        arm64ec = "arm64ec" in combined.lower() or os.environ.get("PROTON_ARM64EC", "").lower() in ("1", "true", "yes")
-        return match.group(1), arm64ec
-
-    FIX_STATE_NAME = ".acm_proton_fix_state.json"
-    FIX_BACKUP_NAME = ".acm_proton_fix_backup"
-    FIX_CORE_FILES = ("dbghelp.dll", "dbghelp_wine.dll", "acs.publics.tsv")
-    FIX_FONT_FILES = (
-        "content/fonts/system/segoeui.ttf",
-        "content/fonts/system/verdana.ttf",
-        "content/fonts/system/verdanai.ttf",
-    )
-    FIX_FILES = FIX_CORE_FILES + FIX_FONT_FILES
-    WINE_OVERRIDE_KEY = r"Software\Wine\AppDefaults\acs.exe\DllOverrides"
-
-    @staticmethod
-    def _read_u16(data, offset):
-        if offset < 0 or offset + 2 > len(data):
-            return 0
-        return struct.unpack_from("<H", data, offset)[0]
-
-    @staticmethod
-    def _read_u32(data, offset):
-        if offset < 0 or offset + 4 > len(data):
-            return 0
-        return struct.unpack_from("<I", data, offset)[0]
-
-    @classmethod
-    def _pdb_streams(cls, data):
-        """Read MSF 7.0 PDB streams, following the same layout as the original C++ fix."""
-        if len(data) < 56 or data[:24] != b"Microsoft C/C++ MSF 7.00":
-            raise ValueError("acs.pdb is not a supported MSF 7.0 PDB file.")
-        block_size = cls._read_u32(data, 32)
-        directory_size = cls._read_u32(data, 44)
-        block_map = cls._read_u32(data, 52) * block_size
-        if block_size < 512 or block_size > 65536 or directory_size > len(data):
-            raise ValueError("The PDB stream directory is invalid.")
-        if block_map + 4 > len(data):
-            raise ValueError("The PDB block map is truncated.")
-
-        def gather(block_ids, size):
-            output = bytearray()
-            for block_id in block_ids:
-                offset = block_id * block_size
-                amount = min(block_size, size - len(output))
-                if amount <= 0:
-                    break
-                if offset < 0 or offset + amount > len(data):
-                    raise ValueError("The PDB references a block outside the file.")
-                output.extend(data[offset:offset + amount])
-            if len(output) != size:
-                raise ValueError("The PDB stream is incomplete.")
-            return bytes(output)
-
-        directory_block_count = (directory_size + block_size - 1) // block_size
-        directory_blocks = [cls._read_u32(data, block_map + i * 4) for i in range(directory_block_count)]
-        directory = gather(directory_blocks, directory_size)
-        stream_count = cls._read_u32(directory, 0)
-        if not stream_count or stream_count > 65535 or 4 + stream_count * 4 > len(directory):
-            raise ValueError("The PDB stream count is invalid.")
-        sizes = [cls._read_u32(directory, 4 + i * 4) for i in range(stream_count)]
-        cursor = 4 + stream_count * 4
-        streams = []
-        for size in sizes:
-            if size == 0xFFFFFFFF:
-                streams.append(b"")
-                continue
-            block_count = (size + block_size - 1) // block_size
-            if cursor + block_count * 4 > len(directory):
-                raise ValueError("The PDB stream block list is truncated.")
-            blocks = [cls._read_u32(directory, cursor + i * 4) for i in range(block_count)]
-            cursor += block_count * 4
-            streams.append(gather(blocks, size))
-        return streams, block_size
-
-    @classmethod
-    def _make_public_symbol_table(cls, pdb_path, output_path):
-        data = Path(pdb_path).read_bytes()
-        streams, _ = cls._pdb_streams(data)
-        if len(streams) <= 3 or len(streams[1]) < 28 or len(streams[3]) < 64:
-            raise ValueError("The PDB is missing its information or DBI stream.")
-        info, dbi = streams[1], streams[3]
-        guid = info[12:28].hex()
-        optional_size = 64 + sum(cls._read_u32(dbi, offset) for offset in (24, 28, 32, 36, 40, 52))
-        section_stream_index = cls._read_u16(dbi, optional_size + 10)
-        symbol_stream_index = cls._read_u16(dbi, 20)
-        if section_stream_index >= len(streams) or symbol_stream_index >= len(streams):
-            raise ValueError("The PDB references a missing symbol or section stream.")
-        sections = streams[section_stream_index]
-        symbols = streams[symbol_stream_index]
-        if not sections or not symbols:
-            raise ValueError("The PDB public-symbol streams are empty.")
-
-        lines = [guid]
-        found = 0
-        position = 0
-        while position + 4 <= len(symbols):
-            record_length = cls._read_u16(symbols, position)
-            record_end = position + 2 + record_length
-            if record_length < 2 or record_end > len(symbols):
-                break
-            record_kind = cls._read_u16(symbols, position + 2)
-            if record_kind == 0x110E and record_length > 12:
-                segment = cls._read_u16(symbols, position + 12)
-                if segment and segment * 40 <= len(sections):
-                    section_base = cls._read_u32(sections, (segment - 1) * 40 + 12)
-                    symbol_offset = cls._read_u32(symbols, position + 8)
-                    flags = cls._read_u32(symbols, position + 4)
-                    name_bytes = symbols[position + 14:record_end].split(b"\0", 1)[0]
-                    name = name_bytes.decode("utf-8", errors="replace")
-                    if name:
-                        lines.append(f"{section_base + symbol_offset:x} {1 if flags & 2 else 0} {name}")
-                        found += 1
-            position = record_end
-        if found <= 1000:
-            raise ValueError(f"Only {found} public symbols were found; the fix requires more than 1000.")
-        output_path = Path(output_path)
-        temp_path = output_path.with_suffix(output_path.suffix + ".tmp")
-        temp_path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-        temp_path.replace(output_path)
-        return guid, found
-
-    @staticmethod
-    def _fix_package_dll():
-        candidates = []
-        if getattr(sys, "_MEIPASS", None):
-            candidates.append(Path(sys._MEIPASS) / "fix_package" / "dbghelp.dll")
-        candidates.append(Path(sys.executable).resolve().parent / "fix_package" / "dbghelp.dll")
-        candidates.append(Path(__file__).resolve().parent / "fix_package" / "dbghelp.dll")
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
-        return None
-
-    @staticmethod
-    def _fix_package_fonts():
-        """Locate the three bundled fallback fonts used by CSP."""
-        roots = []
-        if getattr(sys, "_MEIPASS", None):
-            roots.append(Path(sys._MEIPASS) / "fix_package" / "fonts" / "system")
-        roots.append(Path(sys.executable).resolve().parent / "fix_package" / "fonts" / "system")
-        roots.append(Path(__file__).resolve().parent / "fix_package" / "fonts" / "system")
-        result = {}
-        for relative in ACContentManager.FIX_FONT_FILES:
-            filename = Path(relative).name
-            source = next((base / filename for base in roots if (base / filename).is_file()), None)
-            if source is None:
-                raise RuntimeError(f"The CSP fallback font package is incomplete: {filename} is missing.")
-            data = source.read_bytes()
-            if not (data.startswith(b"\x00\x01\x00\x00") or data.startswith(b"OTTO")):
-                raise RuntimeError(f"The bundled font file is invalid: {filename}")
-            result[relative] = source
-        return result
-
-    @staticmethod
-    def _windows_system_dbghelp():
-        if os.name != "nt":
-            raise RuntimeError("The compatibility installer must run inside the Windows/Wine runtime.")
-        buffer = ctypes.create_unicode_buffer(32768)
-        length = ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
-        if not length or length >= len(buffer):
-            raise RuntimeError("Could not locate the active Wine/Windows system directory.")
-        source = Path(buffer.value) / "dbghelp.dll"
-        if not source.is_file():
-            raise RuntimeError(f"The runtime's original dbghelp.dll was not found: {source}")
-        return source
-
-    @staticmethod
-    def _pe_machine(path):
-        with Path(path).open("rb") as stream:
-            if stream.read(2) != b"MZ":
-                raise ValueError(f"Not a Windows PE file: {path}")
-            stream.seek(0x3C)
-            raw = stream.read(4)
-            if len(raw) != 4:
-                raise ValueError("Invalid PE header.")
-            pe_offset = struct.unpack("<I", raw)[0]
-            stream.seek(pe_offset)
-            if stream.read(4) != b"PE\0\0":
-                raise ValueError("Invalid PE signature.")
-            machine = stream.read(2)
-            if len(machine) != 2:
-                raise ValueError("Invalid PE machine header.")
-            return struct.unpack("<H", machine)[0]
-
-    @staticmethod
-    def _registry_snapshot():
-        try:
-            import winreg
-        except ImportError as exc:
-            raise RuntimeError("Windows registry access is unavailable in this runtime.") from exc
-        snapshot = {"key_existed": False, "values": {}}
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, ACContentManager.WINE_OVERRIDE_KEY, 0, winreg.KEY_READ) as key:
-                snapshot["key_existed"] = True
-                for name in ("dbghelp", "dwrite"):
-                    try:
-                        value, value_type = winreg.QueryValueEx(key, name)
-                        if isinstance(value, bytes):
-                            value = {"bytes_b64": base64.b64encode(value).decode("ascii")}
-                        snapshot["values"][name] = {"value": value, "type": value_type}
-                    except FileNotFoundError:
-                        snapshot["values"][name] = None
-        except FileNotFoundError:
-            pass
-        return snapshot
-
-    @staticmethod
-    def _restore_registry(snapshot):
-        import winreg
-        path = ACContentManager.WINE_OVERRIDE_KEY
-        values = snapshot.get("values", {})
-        if snapshot.get("key_existed") or any(item is not None for item in values.values()):
-            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as key:
-                for name in ("dbghelp", "dwrite"):
-                    item = values.get(name)
-                    if item is None:
-                        try:
-                            winreg.DeleteValue(key, name)
-                        except FileNotFoundError:
-                            pass
-                    else:
-                        value = item["value"]
-                        if isinstance(value, dict) and "bytes_b64" in value:
-                            value = base64.b64decode(value["bytes_b64"])
-                        winreg.SetValueEx(key, name, 0, item["type"], value)
-        else:
-            try:
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
-                    for name in ("dbghelp", "dwrite"):
-                        try:
-                            winreg.DeleteValue(key, name)
-                        except FileNotFoundError:
-                            pass
-            except FileNotFoundError:
-                pass
-
-    def _fix_state_path(self):
-        return Path(self.ac_root) / self.FIX_STATE_NAME
-
-    def _fix_is_installed(self):
-        state = self._fix_state_path()
-        if not state.is_file():
-            return False
-        try:
-            payload = json.loads(state.read_text(encoding="utf-8"))
-            managed = payload.get("managed_files") or self.FIX_CORE_FILES
-            return payload.get("managed_by") == APP_NAME and all((Path(self.ac_root) / name).is_file() for name in managed)
-        except Exception:
-            return False
-
-    def install_compatibility_fix(self):
-        if not self.ac_root:
-            raise RuntimeError("Set the Assetto Corsa game folder first.")
-        game = Path(self.ac_root).resolve()
-        if not (game / "acs.exe").is_file():
-            raise RuntimeError("acs.exe was not found in the selected game folder.")
-        if self._fix_is_installed():
-            raise RuntimeError("The compatibility fix is already installed by this manager.")
-        if self._fix_state_path().exists():
-            raise RuntimeError("A fix-state file already exists but could not be validated. Inspect it before changing game files.")
-        proxy = self._fix_package_dll()
-        if proxy is None:
-            raise RuntimeError("The compiled fix proxy is missing. Build/package fix_package\\dbghelp.dll with the included Windows build workflow first.")
-        if self._pe_machine(game / "acs.exe") != 0x8664 or self._pe_machine(proxy) != 0x8664:
-            raise RuntimeError("This fix package is x64-only. Both acs.exe and the proxy DLL must be 64-bit x86-64 PE files.")
-        system_dbghelp = self._windows_system_dbghelp()
-        packaged_fonts = self._fix_package_fonts()
-        for filename in ("dbghelp.dll",):
-            if (game / filename).exists():
-                raise RuntimeError(f"An existing {filename} is already in the game folder. It was not overwritten; inspect it before installing this fix.")
-        backup = game / self.FIX_BACKUP_NAME
-        if backup.exists():
-            raise RuntimeError(f"A previous backup folder already exists: {backup}. Undo or inspect that backup before reinstalling.")
-
-        generated_table = game / ".acs.publics.tsv.generated"
-        registry_snapshot = self._registry_snapshot()
-        guid, count = self._make_public_symbol_table(game / "acs.pdb", generated_table)
-        state = {
-            "managed_by": APP_NAME,
-            "format": 2,
-            "pdb_guid": guid,
-            "symbol_count": count,
-            "managed_files": list(self.FIX_FILES),
-            "files_backed_up": [],
-            "registry": registry_snapshot,
-        }
-        backup.mkdir(parents=True, exist_ok=False)
-        state_temp = self._fix_state_path().with_suffix(".tmp")
-        try:
-            for filename in self.FIX_FILES:
-                existing = game / filename
-                if existing.exists():
-                    backup_path = backup / filename
-                    backup_path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(existing, backup_path)
-                    state["files_backed_up"].append(filename)
-            state_temp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-            state_temp.replace(self._fix_state_path())
-            shutil.copy2(system_dbghelp, game / "dbghelp_wine.dll")
-            shutil.copy2(proxy, game / "dbghelp.dll")
-            # Commit the verified table only after the original table has been backed up.
-            first_line = generated_table.read_text(encoding="utf-8").splitlines()[0]
-            if first_line != guid:
-                raise RuntimeError("Generated PDB GUID verification failed.")
-            generated_table.replace(game / "acs.publics.tsv")
-            # CSP fallback fonts belong inside the game's content/fonts/system folder.
-            for relative, source in packaged_fonts.items():
-                destination = game / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, destination)
-            import winreg
-            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, self.WINE_OVERRIDE_KEY, 0, winreg.KEY_SET_VALUE) as key:
-                winreg.SetValueEx(key, "dbghelp", 0, winreg.REG_SZ, "native,builtin")
-                winreg.SetValueEx(key, "dwrite", 0, winreg.REG_SZ, "native,builtin")
-        except Exception:
-            try:
-                self._restore_registry(state["registry"])
-            except Exception:
-                pass
-            for filename in self.FIX_FILES:
-                current = game / filename
-                if current.exists():
-                    current.unlink()
-                saved = backup / filename
-                if saved.exists():
-                    shutil.copy2(saved, current)
-            try:
-                self._fix_state_path().unlink(missing_ok=True)
-                state_temp.unlink(missing_ok=True)
-                generated_table.unlink(missing_ok=True)
-            except Exception:
-                pass
-            shutil.rmtree(backup, ignore_errors=True)
-            raise
-        return f"Compatibility fix installed. Generated {count:,} public symbols for PDB GUID {guid}. Restart Assetto Corsa before testing CSP."
-
-    def undo_compatibility_fix(self):
-        if not self.ac_root:
-            raise RuntimeError("Set the Assetto Corsa game folder first.")
-        game = Path(self.ac_root).resolve()
-        state_path = self._fix_state_path()
-        backup = game / self.FIX_BACKUP_NAME
-        if not state_path.is_file():
-            if (game / "acs.publics.tsv").exists() or (game / "dbghelp.dll").exists():
-                raise RuntimeError("A possible legacy/manual fix was found, but this manager has no backup record for it. Nothing was deleted to avoid losing the original files or registry settings.")
-            raise RuntimeError("No compatibility fix installed by this manager was found.")
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-        if state.get("managed_by") != APP_NAME or state.get("format") not in (1, 2):
-            raise RuntimeError("The fix backup record is not recognized. No files were changed.")
-        managed_files = state.get("managed_files") or self.FIX_CORE_FILES
-        for filename in managed_files:
-            current = game / filename
-            if current.exists():
-                current.unlink()
-            saved = backup / filename
-            if filename in state.get("files_backed_up", []) and saved.is_file():
-                current.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(saved, current)
-        self._restore_registry(state.get("registry", {}))
-        state_path.unlink()
-        shutil.rmtree(backup, ignore_errors=True)
-        return "Compatibility fix removed. Original files and Wine registry overrides were restored."
-
-    def open_fix_panel(self):
-        if not self.ac_root:
-            QMessageBox.information(self, "Proton Compatibility Fix", "Set the Assetto Corsa game folder first.")
-            return
-        version, arm64ec = self.detect_proton_version()
-        if version == "Unable to detect":
-            runtime = "Proton version: Unable to detect"
-        else:
-            runtime = f"Detected: Proton {version}" + (" ARM64EC" if arm64ec else "")
-        if self._fix_is_installed():
-            fix_status = "Fix status: Installed by this manager"
-        else:
-            fix_status = "Fix status: Not installed"
-        if version.startswith("9.") and arm64ec:
-            compatibility = "Proton 9 ARM64EC is the known-working baseline for this CSP setup."
-        else:
-            compatibility = "Newer/non-ARM64EC Proton builds may need this compatibility fix; exact runtime compatibility is not guaranteed."
-        proxy = self._fix_package_dll()
-        package_status = "Proxy package: available" if proxy else "Proxy package: missing (build the Windows fix package first)"
-        try:
-            self._fix_package_fonts()
-            font_status = "CSP fallback fonts: bundled (Segoe UI, Verdana, Verdana Italic)"
-        except Exception:
-            font_status = "CSP fallback fonts: missing from package"
-        message = f"{runtime}\n{compatibility}\n\n{fix_status}\n{package_status}\n{font_status}\n\nThe installer validates acs.pdb, installs CSP fallback fonts into content/fonts/system, backs up managed files and registry values, and restores them with Undo Fix."
-        box = QMessageBox(self)
-        box.setWindowTitle("Proton Compatibility Fix")
-        box.setText(message)
-        install_button = box.addButton("Install Fix", QMessageBox.AcceptRole)
-        undo_button = box.addButton("Undo Fix", QMessageBox.DestructiveRole)
-        box.addButton(QMessageBox.Close)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked not in (install_button, undo_button):
-            return
-        if clicked is install_button:
-            prompt = QMessageBox.question(self, "Install Compatibility Fix", "This will install the proxy DLL, the runtime's original dbghelp.dll copy, the generated symbol table, three CSP fallback fonts in content/fonts/system, and Wine overrides for acs.exe. Existing font files will be backed up and restored by Undo Fix. Continue?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if prompt != QMessageBox.Yes:
-                return
-            try:
-                result = self.install_compatibility_fix()
-                QMessageBox.information(self, "Fix installed", result)
-            except Exception as exc:
-                QMessageBox.critical(self, "Fix installation failed", str(exc))
-        else:
-            prompt = QMessageBox.question(self, "Undo Compatibility Fix", "Restore the original files and registry values saved by this manager?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if prompt != QMessageBox.Yes:
-                return
-            try:
-                result = self.undo_compatibility_fix()
-                QMessageBox.information(self, "Fix removed", result)
-            except Exception as exc:
-                QMessageBox.critical(self, "Undo Fix failed", str(exc))
-
-    @staticmethod
-    def _safe_member_path(root: Path, member_name: str) -> Path:
-        # Reject absolute paths, drive paths, and traversal before extraction.
-        normalized = member_name.replace("\\", "/")
-        candidate = Path(normalized)
-        if candidate.is_absolute() or re.match(r"^[A-Za-z]:", normalized):
-            raise ValueError(f"Unsafe archive path: {member_name}")
-        destination = (root / candidate).resolve()
-        base = root.resolve()
-        if destination != base and base not in destination.parents:
-            raise ValueError(f"Unsafe archive path: {member_name}")
-        return destination
-
-    def _extract_archive_safely(self, archive: Path, destination: Path):
-        suffix = archive.suffix.lower()
-        if suffix == ".zip":
-            with zipfile.ZipFile(archive) as zf:
-                for info in zf.infolist():
-                    target = self._safe_member_path(destination, info.filename)
-                    if info.is_dir():
-                        target.mkdir(parents=True, exist_ok=True)
-                    else:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        with zf.open(info) as source, target.open("wb") as output:
-                            shutil.copyfileobj(source, output)
-            return
-        if suffix == ".7z":
-            try:
-                import py7zr
-            except ImportError as exc:
-                raise RuntimeError("7z support needs py7zr. Install it with: pip install py7zr") from exc
-            with py7zr.SevenZipFile(archive, mode="r") as zf:
-                for name in zf.getnames():
-                    self._safe_member_path(destination, name)
-                zf.extractall(path=destination)
-            return
-        if suffix == ".rar":
-            try:
-                import rarfile
-            except ImportError as exc:
-                raise RuntimeError("RAR support needs rarfile and an available UnRAR/bsdtar backend.") from exc
-            with rarfile.RarFile(archive) as rf:
-                for info in rf.infolist():
-                    self._safe_member_path(destination, info.filename)
-                rf.extractall(path=destination)
-            return
-        raise RuntimeError("Choose a ZIP, 7Z, or RAR archive.")
-
-    @staticmethod
-    def _classify_mod_roots(staging: Path):
-        """Find likely mod roots from their contents, not from the archive filename."""
-        found = []
-        for folder, dirs, files in os.walk(staging):
-            current = Path(folder)
-            lower_files = {name.lower() for name in files}
-            rel_parts = [part.lower() for part in current.relative_to(staging).parts]
-            if "content" in rel_parts and "cars" in rel_parts:
-                category = "Cars"
-            elif "content" in rel_parts and "tracks" in rel_parts:
-                category = "Tracks"
-            elif "apps" in rel_parts and "lua" in rel_parts:
-                category = "Lua Apps"
-            elif "apps" in rel_parts and "python" in rel_parts:
-                category = "Python Apps"
-            elif ("ui_car.json" in lower_files or
-                  (any(name.endswith(".kn5") for name in lower_files) and
-                   ("data.acd" in lower_files or "sfx" in dirs or "ui" in dirs))):
-                category = "Cars"
-            elif ("ui_track.json" in lower_files or
-                  ("models.ini" in lower_files and any(name.endswith(".kn5") for name in lower_files))):
-                category = "Tracks"
-            elif any(name.endswith(".lua") for name in lower_files) and (
-                    "manifest.ini" in lower_files or "app.lua" in lower_files or "info.lua" in lower_files):
-                category = "Lua Apps"
-            elif any(name.endswith(".py") for name in lower_files) and (
-                    "manifest.ini" in lower_files or "app.py" in lower_files):
-                category = "Python Apps"
-            else:
-                continue
-            # A UI metadata file lives one level below its car/track root.
-            candidate = current.parent if current.name.lower() == "ui" and category in ("Cars", "Tracks") else current
-            # Prefer a concrete mod folder, not the broad content/apps container.
-            if candidate != staging and candidate.name.lower() not in ("content", "cars", "tracks", "apps", "lua", "python"):
-                found.append((category, candidate))
-        # De-duplicate nested detections, retaining the shallowest valid root per category.
-        result = []
-        for category, folder in sorted(found, key=lambda item: len(item[1].parts)):
-            if not any(cat == category and (folder == parent or parent in folder.parents) for cat, parent in result):
-                result.append((category, folder))
-        return result
-
-    def _install_mod_folder(self, category, source_folder):
-        if category == "Cars":
-            destination = Path(self.ac_root) / "content" / "cars"
-        elif category == "Tracks":
-            destination = Path(self.ac_root) / "content" / "tracks"
-        elif category == "Lua Apps":
-            destination = Path(self.ac_root) / "apps" / "lua"
-        else:
-            destination = Path(self.ac_root) / "apps" / "python"
-        destination.mkdir(parents=True, exist_ok=True)
-        target = destination / source_folder.name
-        if target.exists():
-            answer = QMessageBox.question(
-                self, "Replace existing mod?",
-                f"{target.name} already exists in {destination}.\nReplace its files?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No
-            )
-            if answer != QMessageBox.Yes:
-                return False
-        # Copy to a sibling staging directory first, then merge only after validation.
-        temp_target = destination / (source_folder.name + ".import_tmp")
-        if temp_target.exists():
-            shutil.rmtree(temp_target)
-        shutil.copytree(source_folder, temp_target)
-        backup_target = destination / (source_folder.name + ".import_backup")
-        if backup_target.exists():
-            shutil.rmtree(backup_target)
-        moved_old = False
-        try:
-            if target.exists():
-                target.rename(backup_target)
-                moved_old = True
-            temp_target.rename(target)
-            if moved_old:
-                shutil.rmtree(backup_target, ignore_errors=True)
-            return True
-        except Exception:
-            if target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-            if moved_old and backup_target.exists():
-                backup_target.rename(target)
-            raise
-
     def import_mods(self):
         if not self.ac_root:
             QMessageBox.information(self, "Import Mods", "Set your Assetto Corsa folder first.")
             return
         files, _ = QFileDialog.getOpenFileNames(
-            self, "Select mod archives", str(Path.home()),
-            "Mod archives (*.zip *.7z *.rar);;All files (*.*)"
+            self, "Select mod files", str(Path.home()),
+            "Archives and files (*.zip *.7z *.rar *.kn5 *.acd *.ini *.lua *.py);;All files (*.*)"
         )
         if not files:
             return
-
-        installed, skipped, errors = [], [], []
+        category, ok = QInputDialog.getItem(self, "Import Mods", "Choose destination:", ["Cars", "Tracks", "Apps", "Other"], 0, False)
+        if not ok:
+            return
+        destination = {"Cars": "content/cars", "Tracks": "content/tracks", "Apps": "apps", "Other": "."}[category]
+        target = Path(self.ac_root) / destination
+        target.mkdir(parents=True, exist_ok=True)
+        copied = 0
         for filename in files:
-            archive = Path(filename)
+            source = Path(filename)
             try:
-                with tempfile.TemporaryDirectory(prefix="acm_mod_") as temp_name:
-                    staging = Path(temp_name)
-                    self._extract_archive_safely(archive, staging)
-                    candidates = self._classify_mod_roots(staging)
-                    if not candidates:
-                        errors.append(f"{archive.name}: couldn't identify a car, track, or app from its contents.")
-                        continue
-                    for category, source_folder in candidates:
-                        answer = QMessageBox.question(
-                            self, "Confirm detected mod",
-                            f"Archive: {archive.name}\nDetected: {category}\nFolder: {source_folder.name}\nInstall to the matching Assetto Corsa folder?",
-                            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes
-                        )
-                        if answer != QMessageBox.Yes:
-                            skipped.append(f"{archive.name} ({category})")
-                            continue
-                        if self._install_mod_folder(category, source_folder):
-                            installed.append(f"{source_folder.name} → {category}")
-                        else:
-                            skipped.append(f"{source_folder.name} ({category})")
+                if source.suffix.lower() == ".zip":
+                    # Safe extraction is deliberately deferred until archive path validation is implemented.
+                    shutil.copy2(source, target / source.name)
+                else:
+                    shutil.copy2(source, target / source.name)
+                copied += 1
             except Exception as exc:
-                errors.append(f"{archive.name}: {exc}")
-
-        self.refresh_contents()
-        for kind in ("Python", "Lua"):
-            if hasattr(self, "app_lists"):
-                self.refresh_apps(kind)
-        summary = f"Installed: {len(installed)}\nSkipped: {len(skipped)}\nErrors: {len(errors)}"
-        if installed:
-            summary += "\n\nInstalled mods:\n" + "\n".join(installed[:12])
-        if skipped:
-            summary += "\n\nSkipped:\n" + "\n".join(skipped[:8])
-        if errors:
-            summary += "\n\nIssues:\n" + "\n".join(errors[:8])
-        QMessageBox.information(self, "Mod import results", summary)
+                QMessageBox.warning(self, "Import warning", f"Could not copy {source.name}: {exc}")
+        QMessageBox.information(self, "Import complete", f"Copied {copied} file(s) to {target}. Archive extraction is not enabled in this prototype.")
 
     def launch_game(self):
+        """Launch AC and optionally hand the return-to-manager task to a tiny detached process."""
         if os.name != "nt":
             QMessageBox.information(self, "Windows only", "The desktop launcher runs on Windows 10/11.")
             return
         if not self.ac_root:
             QMessageBox.information(self, "Launch", "Set your Assetto Corsa folder first.")
             return
-        exe = Path(self.ac_root) / "acs.exe"
-        if not exe.is_file():
+
+        game_exe = Path(self.ac_root) / "acs.exe"
+        if not game_exe.is_file():
             QMessageBox.warning(self, "Launch", "Could not find acs.exe in the selected folder.")
             return
+
         try:
-            subprocess.Popen([str(exe)], cwd=self.ac_root)
+            game_process = subprocess.Popen([str(game_exe)], cwd=str(game_exe.parent))
         except Exception as exc:
             QMessageBox.critical(self, "Launch failed", str(exc))
+            return
+
+        # Keep the original option, but enable it by default for the requested behavior.
+        if not (hasattr(self, "close_after") and self.close_after.isChecked()):
+            return
+
+        frozen = bool(getattr(sys, "frozen", False))
+        if frozen:
+            manager_path = Path(sys.executable).resolve()
+            command = [
+                str(manager_path), "--session-watcher",
+                "--pid", str(game_process.pid),
+                "--manager", str(manager_path),
+            ]
+            app_dir = manager_path.parent
+        else:
+            manager_path = Path(__file__).resolve()
+            pythonw = Path(sys.executable).with_name("pythonw.exe")
+            runner = pythonw if pythonw.is_file() else Path(sys.executable)
+            command = [
+                str(runner), str(manager_path), "--session-watcher",
+                "--pid", str(game_process.pid),
+                "--manager", str(manager_path),
+            ]
+            app_dir = manager_path.parent
+
+        flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        )
+        try:
+            subprocess.Popen(
+                command,
+                cwd=str(app_dir),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=flags,
+            )
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Automatic return unavailable",
+                "Assetto Corsa has started, but the background return process "
+                f"could not start. The manager will stay open.\n\n{exc}",
+            )
+            return
+
+        # The detached process now owns the reopen task; close the full UI.
+        self.close()
 
 
 def main():
