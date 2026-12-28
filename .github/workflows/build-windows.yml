@@ -1,3 +1,4 @@
+
 name: Build Windows EXE
 
 on:
@@ -8,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -22,13 +24,19 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Build executable
+      - name: Build AC Content Manager
         run: |
-          pyinstaller --noconfirm --clean --console --onedir --debug=imports --collect-all PySide6 --collect-all shiboken6 --name "Assetto Corsa Content Manager" ac_content_manager.py
-          
-      - name: Upload Windows build
+          pyinstaller --noconfirm --clean --console --onedir --collect-all PySide6 --collect-all shiboken6 --name "Assetto Corsa Content Manager" ac_content_manager.py
+
+      - name: Build QtCore Test
+        run: |
+          pyinstaller --noconfirm --clean --console --onedir --collect-all PySide6 --collect-all shiboken6 --name "QtCore Test" qtcore_test.py
+
+      - name: Upload Windows builds
         uses: actions/upload-artifact@v4
         with:
-          name: Assetto-Corsa-Content-Manager-Windows
-          path: dist/Assetto Corsa Content Manager/
+          name: AC-Content-Manager-Diagnostic-Build
+          path: |
+            dist/Assetto Corsa Content Manager/
+            dist/QtCore Test/
           if-no-files-found: error
