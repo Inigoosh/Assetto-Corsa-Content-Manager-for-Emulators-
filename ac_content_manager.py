@@ -1,687 +1,704 @@
 from __future__ import annotations
-
-import os
-import sys
-import shutil
-import subprocess
-import zipfile
-import tempfile
-import re
-import json
-import struct
-import ctypes
-import base64
+import base64, configparser, ctypes, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, urllib.request, zipfile
 from pathlib import Path
-
-# Run the detached watcher before importing Qt so the background process stays tiny.
 if "--session-watcher" in sys.argv[1:]:
-    from session_watcher import main as _session_watcher_main
-    watcher_args = [arg for arg in sys.argv[1:] if arg != "--session-watcher"]
-    raise SystemExit(_session_watcher_main(watcher_args))
-
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QDesktopServices
-from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QFrame, QLabel, QPushButton,
-    QVBoxLayout, QHBoxLayout, QGridLayout, QStackedWidget, QComboBox,
-    QCheckBox, QSlider, QLineEdit, QFileDialog, QMessageBox, QFormLayout,
-    QListWidget, QTabWidget, QSpinBox, QDoubleSpinBox, QInputDialog,
-    QScrollArea, QButtonGroup
-)
+    from session_watcher import main as _watch
+    raise SystemExit(_watch([a for a in sys.argv[1:] if a != "--session-watcher"]))
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPixmap, QIntValidator
+from PySide6.QtWidgets import *
 
 APP_NAME = "Assetto Corsa Content Manager"
-BLUE = "#2587ff"
-BG = "#090b10"
-SIDEBAR = "#0d1017"
-PANEL = "#121722"
-PANEL_ALT = "#171e2b"
-TEXT = "#eef3fc"
-MUTED = "#9aa8bc"
-BORDER = "#263247"
+STYLE = """QWidget{background:#0b0b0f;color:#eef2fb;font-size:14px}
+QLabel,QCheckBox{background:transparent} QFrame#card,QFrame#card QWidget#in{background:#141419} QFrame#card{border:1px solid #26262f;border-radius:12px}
+QFrame#side{background:#101014;border-right:1px solid #26262f}
+QPushButton{background:#1b1b22;border:1px solid #2e2e38;border-radius:8px;padding:9px 16px} QPushButton:hover{border-color:#e0102a}
+QPushButton#mode{padding:16px 4px;font-weight:bold} QPushButton#mode:checked{border:2px solid #e0102a;background:#2a0d14}
+QPushButton#nav{background:transparent;border:0;text-align:left;padding:11px 18px}
+QPushButton#nav:checked,QPushButton#blue{background:#e0102a;border:0;font-weight:bold}
+QPushButton#launch{background:#e0102a;font-size:20px;font-weight:bold;padding:17px}
+QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QListWidget{background:#1b1b22;border:1px solid #2e2e38;border-radius:7px;padding:7px}
+QLineEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus{border-color:#e0102a}
+QListWidget::item{padding:7px} QListWidget::item:selected{background:#e0102a}
+QSlider{background:transparent} QSlider::groove:horizontal{height:6px;background:#2e2e38;border-radius:3px}
+QSlider::sub-page:horizontal{background:#e0102a} QSlider::handle:horizontal{background:#fff;width:16px;margin:-5px 0;border-radius:8px}
+QScrollArea{border:0} QListWidget::indicator{width:18px;height:18px;border:2px solid #6a6a78;border-radius:4px} QListWidget::indicator:checked{background:#e0102a;border-color:#ffffff} QTabWidget::pane{border:0} QTabBar{background:transparent}
+QTabBar::tab{background:#1b1b22;border:1px solid #2e2e38;border-radius:8px;padding:10px 22px;margin:0 6px 10px 0} QTabBar::tab:selected{background:#e0102a;border-color:#e0102a;font-weight:bold}
+QCheckBox::indicator{width:20px;height:20px;border:2px solid #6a6a78;border-radius:5px} QCheckBox::indicator:checked{background:#e0102a;border-color:#e0102a} QScrollBar:vertical{background:#0b0b0f;width:18px} QScrollBar::handle:vertical{background:#2e2e38;border-radius:5px;min-height:30px}
+QScrollBar::add-line,QScrollBar::sub-line{height:0}"""
+SUBTITLES = {"Home":"Your garage, circuits and session setup.","Contents":"Browse installed cars and tracks.","Fix":"Proton and font fixes.",
+ "Graphics":"Adjust display, details, effects and mirrors. Type any value.","Controls":"Steering response.","Assists":"Driving aids for your next session.",
+ "Audio":"Game audio levels.","Apps":"Installed Lua and Python apps.","CSP":"Install Custom Shaders Patch.","CSP Settings":"Edit, save and import CSP settings."}
 
+def card(parent_layout, title="", stretch=0):
+    frame = QFrame(); frame.setObjectName("card"); box = QVBoxLayout(frame); box.setContentsMargins(14,10,14,10)
+    if title:
+        head = QLabel(title); head.setStyleSheet("font-size:17px;font-weight:bold"); box.addWidget(head)
+    parent_layout.addWidget(frame, stretch); return box
+
+def picture_of(path, height):
+    label = QLabel(); label.setAlignment(Qt.AlignCenter); label.setFixedHeight(height)
+    if path: label.setPixmap(QPixmap(str(path)).scaled(360, height, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+    else: label.setText("No preview")
+    return label
+
+VERSIONS = ["0.2.11", "0.3.1", "0.3.0", "0.2.10", "0.2.9", "0.2.8", "0.2.7", "0.2.4", "0.1.79"]
+# file, section, key, label, lowest, highest, suggested
+PAGES = {
+ "Graphics": [("video.ini",*r) for r in [("VIDEO","WIDTH","Width",640,3840,1280),("VIDEO","HEIGHT","Height",360,2160,720),
+    ("VIDEO","AASAMPLES","Anti-aliasing",1,8,2),("VIDEO","ANISOTROPIC","Anisotropic filtering",0,16,8),
+    ("VIDEO","SHADOW_MAP_SIZE","Shadow size (-1 = off)",-1,4096,1024),("ASSETTOCORSA","WORLD_DETAIL","World detail",0,5,2),
+    ("ASSETTOCORSA","RENDER_DISTANCE","Render distance (m)",100,100000,5000),("CUBEMAP","SIZE","Cubemap size",0,2048,512),
+    ("CUBEMAP","FACES_PER_FRAME","Cubemap faces per frame",0,6,1),("CUBEMAP","FARPLANE","Cubemap farplane (m)",0,2000,300),
+    ("MIRROR","SIZE","Mirror resolution",0,1024,256),("EFFECTS","SMOKE","Smoke",0,5,1),("EFFECTS","MOTION_BLUR","Motion blur",0,12,0)]],
+ "Controls": [("controls.ini",*r) for r in [("X360","STEER_GAMMA","Gamepad steering gamma",1.0,4.0,2.0),("X360","SPEED_SENSITIVITY","Speed sensitivity",0.0,1.0,0.1),("X360","STEER_DEADZONE","Gamepad deadzone",0,0.5,0.05),
+    ("X360","STEER_SPEED","Gamepad steering speed",0,1,0.2),("KEYBOARD","STEERING_SPEED","Keyboard steering speed",0,5,1.75),("KEYBOARD","STEER_RESET_SPEED","Keyboard return speed",0,5,1.8)]],
+ "Assists": [("assists.ini","ASSISTS",*r) for r in [("ABS","ABS (0 off, 1 factory, 2 on)",0,2,1),("TRACTION_CONTROL","Traction control",0,2,1),
+    ("STABILITY_CONTROL","Stability control",0,100,0),("AUTO_SHIFTER","Auto shifting",0,1,0),("AUTO_CLUTCH","Auto clutch",0,1,1),("IDEAL_LINE","Racing line",0,1,0),("DAMAGE","Damage %",0,100,100)]],
+ "Audio": [("audio.ini","LEVELS",k,k.title(),0,1,1.0) for k in ("MASTER","ENGINE","TYRES","SURFACES","WIND")],
+}
+
+def cfg_dir():
+    return Path.home() / "Documents" / "Assetto Corsa" / "cfg"
+
+def read_ini(path):
+    c = configparser.ConfigParser(strict=False, interpolation=None, allow_no_value=True, inline_comment_prefixes=(";",))
+    c.optionxform = str
+    try: c.read(path, encoding="utf-8-sig")
+    except (configparser.Error, UnicodeError): pass
+    return c
+
+def set_ini(path, values):  # values: {(section, key): text}; other lines stay as they are
+    c = read_ini(path)
+    for (sec, key), val in values.items():
+        if not c.has_section(sec): c.add_section(sec)
+        c.set(sec, key, str(val))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and not Path(str(path) + ".bak").exists(): shutil.copy2(path, str(path) + ".bak")
+    with open(path, "w", encoding="utf-8") as out: c.write(out, space_around_delimiters=False)
+
+def folders(path):
+    return sorted(p.name for p in path.iterdir() if p.is_dir()) if path.is_dir() else []
+
+KEY_NAMES = {8:"Backspace",9:"Tab",13:"Enter",16:"Shift",17:"Ctrl",18:"Alt",32:"Space",37:"Left",38:"Up",39:"Right",40:"Down"}
+
+
+def _o(*pairs): return [(str(a), str(b)) for a, b in pairs]
+V, G = "video.ini", "graphics.ini"
+# tab -> (file, section, key, label, type, default, extra)
+GFX = {
+ "Display": [(V,"VIDEO","FULLSCREEN","Full screen","c",1,None),(V,"VIDEO","VSYNC","V-Sync","c",0,None),(V,"VIDEO","TRIPLE_BUFFER","Triple buffering","c",0,None)],
+ "Quality": [(V,"VIDEO","AASAMPLES","MSAA","o",2,_o(("Off",1),("2x",2),("4x",4),("8x",8))),(V,"VIDEO","ANISOTROPIC","Anisotropic","o",8,_o(("Off",0),("2x",2),("4x",4),("8x",8),("16x",16))),
+  (V,"VIDEO","SHADOW_MAP_SIZE","Shadows","o",1024,_o(("Off",-1),("512",512),("1024",1024),("2048",2048),("4096",4096))),(V,"ASSETTOCORSA","WORLD_DETAIL","World detail","s",2,(0,5)),
+  (V,"ASSETTOCORSA","RENDER_DISTANCE","Render distance (m)","s",5000,(0,1000000)),(V,"EFFECTS","FXAA","FXAA","c",0,None),(V,"EFFECTS","SMOKE","Smoke","s",1,(0,5)),
+  (V,"EFFECTS","MOTION_BLUR","Motion blur","s",0,(0,12)),(V,"SATURATION","LEVEL","Saturation","s",100,(0,200))],
+ "Post-processing": [(V,"POST_PROCESS","ENABLED","Enable post-processing","c",0,None),(V,"POST_PROCESS","QUALITY","Quality","s",0,(0,5)),(V,"POST_PROCESS","GLARE","Glare","s",0,(0,5)),
+  (V,"POST_PROCESS","DOF","Depth of field","s",0,(0,5)),(V,"POST_PROCESS","RAYS_OF_GOD","Rays of god","c",0,None),(V,"POST_PROCESS","HEAT_SHIMMER","Heat shimmer","c",0,None)],
+ "Reflections": [(V,"MIRROR","HQ","HQ mirrors","c",0,None),(V,"MIRROR","SIZE","Mirrors","o",256,_o(("Off",0),("256",256),("512",512),("1024",1024))),
+  (V,"CUBEMAP","SIZE","Reflection resolution","o",512,_o(("Off",0),("256",256),("512",512),("1024",1024),("2048",2048))),(V,"CUBEMAP","FACES_PER_FRAME","Cubemap faces per frame","s",1,(0,6)),
+  (V,"CUBEMAP","FARPLANE","Cubemap farplane (m)","s",300,(0,5000))],
+ "In-car": [(V,"ASSETTOCORSA","HIDE_ARMS","Hide arms","c",0,None),(V,"ASSETTOCORSA","HIDE_STEER","Hide steering wheel","c",0,None),(V,"ASSETTOCORSA","LOCK_STEER","Lock steering animation","c",0,None)],
+ "Advanced": [(G,"DX11","MAXIMUM_FRAME_LATENCY","Max frame latency (0 = auto)","s",0,(0,6)),(G,"DX11","SKYBOX_REFLECTION_GAIN","Skybox reflection (1 = 100%)","s",1.0,(0.0,3.0)),
+  (G,"DX11","MIP_LOD_BIAS","Mip LOD bias","s",0.0,(-4.0,0.0))],
+}
+SIZE_SPECS = [(V,"VIDEO","WIDTH","Width","t",1280,None),(V,"VIDEO","HEIGHT","Height","t",720,None),(V,"VIDEO","REFRESH","Refresh","t",60,None)]
+ALL_GFX = SIZE_SPECS + [x for rows in GFX.values() for x in rows] + [(V,"POST_PROCESS","FILTER","PP filter","o","default",None)]
+
+def csp_notes(path):
+    """Descriptions written in a CSP config: comments beside or above a key."""
+    notes, section, above = {}, "", []
+    try: lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError: return notes
+    for line in map(str.strip, lines):
+        if line.startswith("["): section, above = line.strip("[]"), []
+        elif line.startswith(";"): above.append(line.lstrip("; "))
+        elif "=" in line:
+            key, rest = line.split("=", 1); beside = rest.split(";", 1)[1].strip() if ";" in rest else ""
+            notes[(section, key.strip())] = " ".join(above + [beside]).strip(); above = []
+    return notes
+
+class KeyButton(QPushButton):
+    def __init__(self, path, section, key, default):
+        super().__init__(); self.path, self.slot, self.waiting = path, (section, key), False
+        self.code = read_ini(path).get(section, key, fallback=default); self.show_key()
+        self.clicked.connect(self.listen)
+
+    def show_key(self):
+        try: vk = int(self.code, 0)
+        except ValueError: vk = -1
+        self.setText("Not set" if vk <= 0 else KEY_NAMES.get(vk) or (chr(vk) if 48 <= vk <= 90 else f"Key {vk}"))
+
+    def listen(self):
+        self.waiting = True; self.setText("Press a key..."); self.grabKeyboard()
+
+    def keyPressEvent(self, event):
+        if not self.waiting: return super().keyPressEvent(event)
+        vk = event.nativeVirtualKey()
+        if event.key() != Qt.Key_Escape:
+            if not vk: return
+            self.code = f"0x{vk:02X}"; set_ini(self.path, {self.slot: self.code})
+        self.waiting = False; self.releaseKeyboard(); self.show_key()
 
 class ACContentManager(QMainWindow):
+    FIX_CORE_FILES = ["dbghelp.dll", "dbghelp_wine.dll", "acs.publics.tsv"]
+    FIX_FONT_FILES = ["content/fonts/system/segoeui.ttf", "content/fonts/system/verdana.ttf", "content/fonts/system/verdanai.ttf"]
+    FIX_FILES = list(FIX_CORE_FILES)
+    FIX_STATE_NAME, FIX_BACKUP_NAME = "compat_fix_state.json", "compat_fix_backup"
+    WINE_OVERRIDE_KEY = r"Software\Wine\AppDefaults\acs.exe\DllOverrides"
+
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(APP_NAME)
-        self.resize(1500, 940)
-        self.setMinimumSize(1120, 760)
-        self.ac_root = ""
-        self.close_after = QCheckBox()
-        self.close_after.setChecked(True)
-        self.csp_installed = False
-        self.csp_version = ""
-        self.bindings = {
-            "Steer left": "A", "Steer right": "D", "Throttle": "W",
-            "Brake": "S", "Handbrake": "Space", "Shift up": "E",
-            "Shift down": "Q"
-        }
-        self._build_ui()
-        self._apply_style()
-        self.navigate(0)
+        self.setWindowTitle(APP_NAME); self.resize(1280, 640)
+        self.saved = Path.home() / ".ac_manager.json"
+        try: self.ac_root = json.loads(self.saved.read_text())["root"]
+        except Exception: self.ac_root = ""
+        self.resize(1280, 900); self.car = self.track = self.skin = self.layout = self.weather = ""; self.mode, self.hour, self.opponents = "Practice", 13.0, 5
+        body = QWidget(); self.setCentralWidget(body); row = QHBoxLayout(body); row.setContentsMargins(0,0,0,0)
+        side = QFrame(); side.setObjectName("side"); side.setFixedWidth(200); row.addWidget(side); nav = QVBoxLayout(side)
+        logo = QLabel("<div align='center'><span style='font-size:44px'><b><i>AC<span style='color:#e0102a'>//</span></i></b></span><br><b>CONTENT MANAGER</b></div>"); nav.addWidget(logo); nav.addSpacing(18)
+        right = QVBoxLayout(); right.setContentsMargins(22,16,22,16); row.addLayout(right, 1)
+        top = QHBoxLayout(); right.addLayout(top); titles = QVBoxLayout(); top.addLayout(titles, 1)
+        self.title, self.subtitle = QLabel(), QLabel(); self.title.setStyleSheet("font-size:32px;font-weight:bold"); self.subtitle.setStyleSheet("color:#a9a9b5")
+        titles.addWidget(self.title); titles.addWidget(self.subtitle)
+        for text, job in (("Set Game Folder", self.choose_folder), ("Fix", lambda: self.show_page("Fix")), ("Import Mods", self.do_import)):
+            b = QPushButton(text); b.clicked.connect(lambda _=False, j=job: self.guard(j)); top.addWidget(b, 0, Qt.AlignTop)
+        self.stack = QStackedWidget(); right.addWidget(self.stack)
+        menu = ["Home", "Contents", "Controls", "Assists", "Graphics", "Audio", "Apps", "CSP", "CSP Settings"]
+        self.names, self.buttons = menu + ["Fix"], {}
+        for name in self.names:
+            self.stack.addWidget(QWidget())
+            if name in menu:
+                b = QPushButton(name); b.setObjectName("nav"); b.setCheckable(True)
+                b.clicked.connect(lambda _=False, n=name: self.show_page(n)); nav.addWidget(b); self.buttons[name] = b
+        nav.addStretch(); self.show_page("Home")
 
-    def _build_ui(self):
-        base = QWidget()
-        self.setCentralWidget(base)
-        outer = QHBoxLayout(base)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+    def guard(self, job):  # show errors instead of crashing
+        try: return job()
+        except Exception as exc: QMessageBox.warning(self, APP_NAME, str(exc))
 
-        self.sidebar = QFrame()
-        self.sidebar.setObjectName("sidebar")
-        self.sidebar.setFixedWidth(218)
-        side = QVBoxLayout(self.sidebar)
-        side.setContentsMargins(16, 22, 16, 18)
-        side.setSpacing(7)
+    def game(self):
+        return Path(self.ac_root) if self.ac_root else Path("__no_game__")
 
-        brand = QLabel("AC  <span style='color:#2587ff'>//</span>")
-        brand.setObjectName("brand")
-        brand.setTextFormat(Qt.RichText)
-        side.addWidget(brand)
-        sub = QLabel("CONTENT MANAGER")
-        sub.setObjectName("muted")
-        side.addWidget(sub)
-        side.addSpacing(25)
+    def csp_installed_now(self):
+        return (self.game() / "dwrite.dll").is_file() and (self.game() / "extension" / "config").is_dir()
 
-        self.stack = QStackedWidget()
-        self.nav_buttons = []
-        self.pages = []
-        nav_items = [
-            ("⌂", "Home", self.home_page),
-            ("▣", "Contents", self.contents_page),
-            ("⌘", "Controls", self.controls_page),
-            ("◉", "Assists", self.assists_page),
-            ("▤", "Graphics", self.graphics_page),
-            ("◖", "Audio", self.audio_page),
-            ("◇", "Apps", self.apps_page),
-            ("⚙", "CSP", self.csp_page),
-        ]
-        for index, (icon, name, builder) in enumerate(nav_items):
-            button = QPushButton(f"{icon}    {name}")
-            button.setObjectName("nav")
-            button.setCheckable(True)
-            button.clicked.connect(lambda checked=False, i=index: self.navigate(i))
-            side.addWidget(button)
-            self.nav_buttons.append(button)
-            self.stack.addWidget(builder())
+    def refresh_nav(self):
+        self.buttons["CSP Settings"].setVisible(self.csp_installed_now())
 
-        self.csp_settings_button = QPushButton("☷    CSP Settings")
-        self.csp_settings_button.setObjectName("nav")
-        self.csp_settings_button.setCheckable(True)
-        self.csp_settings_button.clicked.connect(lambda: self.navigate(8))
-        self.csp_settings_button.setVisible(False)
-        side.addWidget(self.csp_settings_button)
-        self.stack.addWidget(self.csp_settings_page())
+    def show_page(self, name):
+        index = self.names.index(name)
+        page = QScrollArea(); page.setWidgetResizable(True); inner = QWidget(); page.setWidget(inner)
+        QScroller.grabGesture(page.viewport(), QScroller.TouchGesture)  # swipe to scroll
+        box = QVBoxLayout(inner); box.setContentsMargins(0,12,0,0); box.setSpacing(12)
+        self.title.setText(name); self.subtitle.setText(SUBTITLES[name])
+        if name in PAGES and name not in ("Controls", "Graphics"): self.settings_rows(card(box), PAGES[name])
+        else: getattr(self, "page_" + name.lower().replace(" ", "_"))(box)
+        box.addStretch()
+        old = self.stack.widget(index); self.stack.removeWidget(old); old.deleteLater()
+        self.stack.insertWidget(index, page); self.stack.setCurrentIndex(index)
+        for n, b in self.buttons.items(): b.setChecked(n == name)
+        self.refresh_nav()
 
-        side.addStretch(1)
-        version = QLabel("v0.1.0  •  DEVELOPMENT")
-        version.setObjectName("muted")
-        side.addWidget(version)
-        outer.addWidget(self.sidebar)
-
-        content = QVBoxLayout()
-        content.setContentsMargins(24, 18, 24, 20)
-        content.setSpacing(14)
-        outer.addLayout(content, 1)
-
-        top = QHBoxLayout()
-        heading = QVBoxLayout()
-        self.page_title = QLabel("Home")
-        self.page_title.setObjectName("pageTitle")
-        self.page_subtitle = QLabel("Choose your car, circuit and session.")
-        self.page_subtitle.setObjectName("muted")
-        heading.addWidget(self.page_title)
-        heading.addWidget(self.page_subtitle)
-        top.addLayout(heading)
-        top.addStretch(1)
-
-        self.root_label = QLabel("Assetto Corsa folder not set")
-        self.root_label.setObjectName("muted")
-        top.addWidget(self.root_label)
-        choose = QPushButton("Set Game Folder")
-        choose.clicked.connect(self.choose_root)
-        top.addWidget(choose)
-        self.fix_btn = QPushButton("⚙  Fix")
-        self.fix_btn.clicked.connect(self.open_fix_panel)
-        top.addWidget(self.fix_btn)
-        import_btn = QPushButton("＋  Import Mods")
-        import_btn.setObjectName("primarySmall")
-        import_btn.clicked.connect(self.import_mods)
-        top.addWidget(import_btn)
-        content.addLayout(top)
-        content.addWidget(self.stack, 1)
-
-    def _apply_style(self):
-        self.setStyleSheet(f"""
-            * {{ color:{TEXT}; font-family:'Segoe UI'; font-size:13px; }}
-            QMainWindow {{ background:{BG}; }}
-            QWidget {{ background:transparent; }}
-            #sidebar {{ background:{SIDEBAR}; border-right:1px solid {BORDER}; }}
-            #brand {{ font-size:31px; font-weight:900; letter-spacing:1px; }}
-            #muted {{ color:{MUTED}; font-size:11px; }}
-            #pageTitle {{ font-size:25px; font-weight:800; }}
-            QPushButton {{ background:{PANEL_ALT}; border:1px solid {BORDER}; border-radius:9px; padding:10px 14px; }}
-            QPushButton:hover {{ background:#202b3d; border-color:#47658e; }}
-            QPushButton#nav {{ text-align:left; padding:13px 12px; border:1px solid transparent; background:transparent; color:#c6d1e2; font-size:14px; }}
-            QPushButton#nav:checked {{ background:#102b4c; border:1px solid #1d5eaa; color:white; }}
-            QPushButton#primary, QPushButton#primarySmall {{ background:#126be0; border:1px solid #3995ff; font-weight:700; }}
-            QPushButton#primary {{ font-size:18px; padding:18px; }}
-            QFrame#panel, QGroupBox {{ background:{PANEL}; border:1px solid {BORDER}; border-radius:12px; }}
-            QGroupBox {{ margin-top:12px; padding:16px 12px 12px; font-weight:700; }}
-            QLabel#section {{ font-size:15px; font-weight:700; }}
-            QLabel#hero {{ font-size:27px; font-weight:800; }}
-            QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {{ background:#1b2432; border:1px solid #34445d; border-radius:7px; padding:8px; min-height:20px; }}
-            QComboBox QAbstractItemView {{ background:#1b2432; selection-background-color:{BLUE}; }}
-            QCheckBox {{ spacing:9px; }}
-            QCheckBox::indicator {{ width:18px; height:18px; }}
-            QSlider::groove:horizontal {{ height:5px; background:#34445d; border-radius:2px; }}
-            QSlider::handle:horizontal {{ background:{BLUE}; width:15px; margin:-5px 0; border-radius:7px; }}
-            QListWidget {{ background:#0e141e; border:1px solid {BORDER}; border-radius:8px; padding:5px; }}
-            QListWidget::item {{ padding:9px; border-radius:6px; }}
-            QListWidget::item:selected {{ background:#123b68; }}
-            QTabWidget::pane {{ border:1px solid {BORDER}; border-radius:8px; padding:8px; }}
-            QTabBar::tab {{ background:#182131; padding:9px 16px; border-radius:6px; margin-right:4px; }}
-            QTabBar::tab:selected {{ background:#124c8c; }}
-        """)
-
-    def panel(self, title=None):
-        frame = QFrame()
-        frame.setObjectName("panel")
-        layout = QVBoxLayout(frame)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
-        if title:
-            label = QLabel(title)
-            label.setObjectName("section")
-            layout.addWidget(label)
-        return frame, layout
-
-    def page(self):
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
-        return widget, layout
-
-    def scroll_page(self):
-        page, layout = self.page()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        body = QWidget()
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 8, 0)
-        body_layout.setSpacing(14)
-        scroll.setWidget(body)
-        layout.addWidget(scroll)
-        return page, body_layout
-
-    def navigate(self, index):
-        self.stack.setCurrentIndex(index)
-        for i, button in enumerate(self.nav_buttons):
-            button.setChecked(i == index)
-        self.csp_settings_button.setChecked(index == 8)
-        names = ["Home", "Contents", "Controls", "Assists", "Graphics", "Audio", "Apps", "CSP", "CSP Settings"]
-        subtitles = [
-            "Your garage, circuits and session setup.",
-            "Browse installed cars, tracks and liveries.",
-            "Configure input methods, bindings and steering response.",
-            "Configure driving aids for your next session.",
-            "Adjust display, details, effects, mirrors and rendering.",
-            "Configure game audio levels and output.",
-            "Manage installed Python and Lua apps.",
-            "Install, update or remove Custom Shaders Patch.",
-            "Customize installed CSP features with explanations."
-        ]
-        self.page_title.setText(names[index])
-        self.page_subtitle.setText(subtitles[index])
-
-    def home_page(self):
-        page, layout = self.page()
-        upper = QHBoxLayout()
-        hero, hl = self.panel()
-        hero.setMinimumHeight(245)
-        title = QLabel("ASSETTO CORSA")
-        title.setObjectName("muted")
-        hl.addWidget(title)
-        heading = QLabel("Ready to hit the track?")
-        heading.setObjectName("hero")
-        hl.addWidget(heading)
-        hl.addWidget(QLabel("Select a session, car and circuit. Your next drive starts here."))
-        hl.addStretch(1)
-        self.home_car = QComboBox()
-        self.home_car.addItems(["Select a car", "Ferrari 488 GT3 Evo", "Porsche 911 GT3 R", "BMW M4 GT3"])
-        hl.addWidget(QLabel("Car"))
-        hl.addWidget(self.home_car)
-        self.home_track = QComboBox()
-        self.home_track.addItems(["Select a track", "Monza", "Spa-Francorchamps", "Silverstone", "Nordschleife"])
-        hl.addWidget(QLabel("Track"))
-        hl.addWidget(self.home_track)
-        upper.addWidget(hero, 3)
-
-        session, sl = self.panel("SELECT SESSION MODE")
-        self.session = QComboBox()
-        self.session.addItems(["Practice", "Hot Lap", "Race", "Drift", "Drag"])
-        sl.addWidget(self.session)
-        sl.addWidget(QLabel("Starting position"))
-        self.start_position = QComboBox()
-        self.start_position.addItems(["Pit Lane", "Starting Grid", "Track / Flying Start"])
-        sl.addWidget(self.start_position)
-        sl.addStretch(1)
-        upper.addWidget(session, 2)
-        layout.addLayout(upper)
-
-        lower = QHBoxLayout()
-        car, cl = self.panel("SELECT CAR")
-        cl.addWidget(QLabel("Choose from your installed cars in Contents."))
-        open_cars = QPushButton("Browse Cars  →")
-        open_cars.clicked.connect(lambda: self.navigate(1))
-        cl.addWidget(open_cars)
-        lower.addWidget(car)
-        track, tl = self.panel("SELECT TRACK")
-        tl.addWidget(QLabel("Choose a circuit and layout from your installed tracks."))
-        open_tracks = QPushButton("Browse Tracks  →")
-        open_tracks.clicked.connect(lambda: self.navigate(1))
-        tl.addWidget(open_tracks)
-        lower.addWidget(track)
-        csp, csl = self.panel("CUSTOM SHADERS PATCH")
-        self.home_csp_status = QLabel("CSP not detected")
-        csl.addWidget(self.home_csp_status)
-        csp_btn = QPushButton("Manage CSP  →")
-        csp_btn.clicked.connect(lambda: self.navigate(7))
-        csl.addWidget(csp_btn)
-        lower.addWidget(csp)
-        layout.addLayout(lower)
-        launch = QPushButton("▶   LAUNCH ASSETTO CORSA")
-        launch.setObjectName("primary")
-        launch.clicked.connect(self.launch_game)
-        layout.addWidget(launch)
-        layout.addStretch(1)
-        return page
-
-    def contents_page(self):
-        page, layout = self.page()
-        tabs = QTabWidget()
-        self.car_list = QListWidget()
-        self.track_list = QListWidget()
-        car_page = QWidget()
-        car_layout = QVBoxLayout(car_page)
-        car_layout.addWidget(QLabel("Installed cars found in content/cars. Set your game folder to scan."))
-        car_layout.addWidget(self.car_list)
-        refresh_cars = QPushButton("Refresh Cars")
-        refresh_cars.clicked.connect(self.refresh_contents)
-        car_layout.addWidget(refresh_cars)
-        track_page = QWidget()
-        track_layout = QVBoxLayout(track_page)
-        track_layout.addWidget(QLabel("Installed tracks found in content/tracks. Set your game folder to scan."))
-        track_layout.addWidget(self.track_list)
-        refresh_tracks = QPushButton("Refresh Tracks")
-        refresh_tracks.clicked.connect(self.refresh_contents)
-        track_layout.addWidget(refresh_tracks)
-        tabs.addTab(car_page, "Cars")
-        tabs.addTab(track_page, "Tracks")
-        layout.addWidget(tabs)
-        return page
-
-    def refresh_contents(self):
-        for widget, folder_name in ((self.car_list, "cars"), (self.track_list, "tracks")):
-            widget.clear()
-            folder = Path(self.ac_root) / "content" / folder_name if self.ac_root else None
-            if folder and folder.is_dir():
-                for item in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
-                    if item.is_dir():
-                        widget.addItem(item.name)
-            if widget.count() == 0:
-                widget.addItem("No entries found. Set the Assetto Corsa folder and refresh.")
-
-    def controls_page(self):
-        page, layout = self.page()
-        tabs = QTabWidget()
-        methods = QWidget()
-        ml = QVBoxLayout(methods)
-        p, pl = self.panel("INPUT METHOD")
-        self.input_method = QComboBox()
-        self.input_method.addItems(["Keyboard", "Xbox 360 Controller (XInput)", "Gamepad / XInput", "Wheel"])
-        pl.addWidget(QLabel("Select the device profile you want to configure."))
-        pl.addWidget(self.input_method)
-        pl.addWidget(QLabel("Device selection is currently a UI setting; live device detection will be added in a later integration pass."))
-        ml.addWidget(p)
-        tabs.addTab(methods, "Input Method")
-
-        keys = QWidget()
-        kl = QVBoxLayout(keys)
-        kp, kpl = self.panel("KEY BINDINGS")
-        for action, key in self.bindings.items():
-            row = QHBoxLayout()
-            row.addWidget(QLabel(action))
-            row.addStretch(1)
-            btn = QPushButton(key)
-            btn.clicked.connect(lambda _, a=action, b=btn: self.bind_key(a, b))
-            row.addWidget(btn)
-            kpl.addLayout(row)
-        kl.addWidget(kp)
-        tabs.addTab(keys, "Key Bindings")
-
-        sensitivity = QWidget()
-        sl = QVBoxLayout(sensitivity)
-        sp, spl = self.panel("STEERING SENSITIVITY")
-        for name, value in [("Steering speed", 50), ("Steering gamma", 50), ("Speed sensitivity", 20), ("Deadzone", 5), ("Filter", 0)]:
-            row = QHBoxLayout()
-            row.addWidget(QLabel(name))
-            slider = QSlider(Qt.Horizontal)
-            slider.setRange(0, 100)
-            slider.setValue(value)
-            row.addWidget(slider, 1)
-            value_label = QLabel(str(value))
-            slider.valueChanged.connect(lambda v, label=value_label: label.setText(str(v)))
-            row.addWidget(value_label)
-            spl.addLayout(row)
-        sl.addWidget(sp)
-        tabs.addTab(sensitivity, "Steering Sensitivity")
-        layout.addWidget(tabs)
-        return page
-
-    def bind_key(self, action, button):
-        key, ok = QInputDialog.getText(self, "Key Binding", f"Enter a key for {action}:", text=self.bindings[action])
-        if ok and key.strip():
-            self.bindings[action] = key.strip().upper()
-            button.setText(self.bindings[action])
-
-    def assists_page(self):
-        page, layout = self.scroll_page()
-        p, pl = self.panel("DRIVING ASSISTS")
-        form = QFormLayout()
-        self.assist_controls = {}
-        options = [
-            ("ABS", ["Factory", "Off", "1", "2", "3", "4", "5"]),
-            ("Traction Control", ["Factory", "Off", "1", "2", "3", "4", "5"]),
-            ("Stability Control", ["Off", "On"]),
-            ("Auto Clutch", ["Off", "On"]),
-            ("Auto Blip", ["Off", "On"]),
-            ("Tyre Blankets", ["Off", "On"]),
-            ("Fuel Consumption", ["Realistic", "On", "Off"]),
-            ("Mechanical Damage", ["100%", "50%", "0%"]),
-            ("Ideal Line", ["Off", "On"]),
-        ]
-        for name, values in options:
-            combo = QComboBox()
-            combo.addItems(values)
-            self.assist_controls[name] = combo
-            form.addRow(name, combo)
-        pl.addLayout(form)
-        layout.addWidget(p)
-        layout.addStretch(1)
-        return page
-
-    def graphics_page(self):
-        page, layout = self.page()
-        tabs = QTabWidget()
-        sections = ["Display", "Details", "Effects", "Mirrors", "Rendering"]
-        self.graphics_controls = {}
-        for section in sections:
-            tab = QWidget()
-            tab_layout = QVBoxLayout(tab)
-            panel, panel_layout = self.panel(section.upper())
-            form = QFormLayout()
-            if section == "Display":
-                self.resolution_mode = QComboBox()
-                self.resolution_mode.addItems(["Auto-detect resolution", "Custom resolution"])
-                self.resolution_width = QSpinBox()
-                self.resolution_width.setRange(640, 16384)
-                self.resolution_width.setValue(1920)
-                self.resolution_height = QSpinBox()
-                self.resolution_height.setRange(480, 8640)
-                self.resolution_height.setValue(1080)
-                form.addRow("Resolution mode", self.resolution_mode)
-                resolution_row = QWidget()
-                rr = QHBoxLayout(resolution_row)
-                rr.setContentsMargins(0, 0, 0, 0)
-                rr.addWidget(QLabel("Width"))
-                rr.addWidget(self.resolution_width)
-                rr.addWidget(QLabel("Height"))
-                rr.addWidget(self.resolution_height)
-                form.addRow("Custom resolution", resolution_row)
-                self.resolution_mode.currentIndexChanged.connect(lambda i: resolution_row.setEnabled(i == 1))
-                resolution_row.setEnabled(False)
-                form.addRow("Display mode", self.add_combo(["Fullscreen", "Windowed", "Borderless"]))
-                form.addRow("Refresh rate", self.add_combo(["Auto", "60 Hz", "120 Hz", "144 Hz", "165 Hz", "240 Hz"]))
-                form.addRow("V-Sync", self.add_combo(["Off", "On"]))
-            elif section == "Details":
-                for label, opts in [
-                    ("World detail", ["Very low", "Low", "Medium", "High", "Ultra"]),
-                    ("Shadow resolution", ["Off", "Low", "Medium", "High", "Ultra"]),
-                    ("Smoke generation", ["Low", "Medium", "High"]),
-                    ("Texture quality", ["Low", "Medium", "High", "Very high"]),
-                ]:
-                    form.addRow(label, self.add_combo(opts))
-            elif section == "Effects":
-                for label, opts in [
-                    ("Post-processing", ["Off", "Low", "Medium", "High", "Ultra"]),
-                    ("Bloom", ["Off", "Low", "Medium", "High"]),
-                    ("Motion blur", ["Off", "Low", "Medium", "High"]),
-                    ("Depth of field", ["Off", "Low", "Medium", "High"]),
-                ]:
-                    form.addRow(label, self.add_combo(opts))
-            elif section == "Mirrors":
-                for label, opts in [
-                    ("Mirror resolution", ["Low", "Medium", "High"]),
-                    ("Mirror distance", ["50 m", "100 m", "200 m", "300 m", "500 m"]),
-                    ("High quality mirrors", ["Off", "On"]),
-                ]:
-                    form.addRow(label, self.add_combo(opts))
-            else:
-                for label, opts in [
-                    ("Anisotropic filtering", ["Off", "2x", "4x", "8x", "16x"]),
-                    ("Anti-aliasing", ["Off", "2x", "4x", "8x"]),
-                    ("World detail", ["Low", "Medium", "High"]),
-                    ("Rendering mode", ["Auto", "DirectX"]),
-                ]:
-                    form.addRow(label, self.add_combo(opts))
-            panel_layout.addLayout(form)
-            tab_layout.addWidget(panel)
-            tab_layout.addStretch(1)
-            tabs.addTab(tab, section)
-        layout.addWidget(tabs)
-        return page
-
-    def add_combo(self, options):
-        combo = QComboBox()
-        combo.addItems(options)
-        return combo
-
-    def audio_page(self):
-        page, layout = self.page()
-        p, pl = self.panel("AUDIO SETTINGS")
-        for name, default in [("Master volume", 85), ("Engine volume", 100), ("Opponent volume", 80), ("Effects volume", 80), ("Music volume", 60)]:
-            row = QHBoxLayout()
-            row.addWidget(QLabel(name))
-            slider = QSlider(Qt.Horizontal)
-            slider.setRange(0, 100)
-            slider.setValue(default)
-            row.addWidget(slider, 1)
-            value = QLabel(f"{default}%")
-            slider.valueChanged.connect(lambda v, label=value: label.setText(f"{v}%"))
-            row.addWidget(value)
-            pl.addLayout(row)
-        form = QFormLayout()
-        form.addRow("Audio output", self.add_combo(["System default", "Speakers", "Headphones"]))
-        form.addRow("Sample rate", self.add_combo(["Auto", "44.1 kHz", "48 kHz", "96 kHz"]))
-        pl.addLayout(form)
-        layout.addWidget(p)
-        layout.addStretch(1)
-        return page
-
-    def apps_page(self):
-        page, layout = self.page()
-        tabs = QTabWidget()
-        self.app_lists = {}
-        for kind in ("Python", "Lua"):
-            tab = QWidget()
-            tl = QVBoxLayout(tab)
-            panel, pl = self.panel(f"{kind.upper()} APPS")
-            pl.addWidget(QLabel(f"Installed apps from the Assetto Corsa apps/{kind.lower()} folder."))
-            listing = QListWidget()
-            self.app_lists[kind] = listing
-            pl.addWidget(listing)
-            refresh = QPushButton("Refresh")
-            refresh.clicked.connect(lambda _, k=kind: self.refresh_apps(k))
-            pl.addWidget(refresh)
-            tl.addWidget(panel)
-            tabs.addTab(tab, kind)
-        layout.addWidget(tabs)
-        return page
-
-    def refresh_apps(self, kind):
-        listing = self.app_lists[kind]
-        listing.clear()
-        folder = Path(self.ac_root) / "apps" / kind.lower() if self.ac_root else None
-        if folder and folder.is_dir():
-            for item in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
-                listing.addItem(item.name)
-        if listing.count() == 0:
-            listing.addItem("No apps found. Set the game folder and refresh.")
-
-    def csp_page(self):
-        page, layout = self.page()
-        panel, pl = self.panel("CUSTOM SHADERS PATCH")
-        self.csp_status = QLabel("CSP status: not checked")
-        self.csp_status.setObjectName("section")
-        pl.addWidget(self.csp_status)
-        self.csp_version_label = QLabel("Installed version: not detected")
-        pl.addWidget(self.csp_version_label)
-        pl.addWidget(QLabel("Choose a CSP release. Downloads and installation will be enabled after the installer workflow is connected and verified."))
-        self.csp_versions = QComboBox()
-        self.csp_versions.addItems(["Select version", "Preview build", "Stable build"])
-        pl.addWidget(self.csp_versions)
-        row = QHBoxLayout()
-        check = QPushButton("Check Installation")
-        check.clicked.connect(self.check_csp)
-        row.addWidget(check)
-        install = QPushButton("Open CSP Download Page")
-        install.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://acstuff.club/app/")))
-        row.addWidget(install)
-        uninstall = QPushButton("Uninstall CSP")
-        uninstall.clicked.connect(self.uninstall_csp)
-        row.addWidget(uninstall)
-        pl.addLayout(row)
-        layout.addWidget(panel)
-        layout.addStretch(1)
-        return page
-
-    def csp_settings_page(self):
-        page, layout = self.scroll_page()
-        intro, il = self.panel("CUSTOM SHADERS PATCH SETTINGS")
-        il.addWidget(QLabel("Enable or disable individual features. Descriptions explain what each option changes."))
-        self.csp_setting_checks = []
-        groups = {
-            "Visual Features": [
-                ("Extra FX", "Enables additional lighting, shading and visual effects provided by CSP."),
-                ("Weather FX", "Enables CSP weather and lighting control when a compatible weather configuration is installed."),
-                ("Grass FX", "Adds enhanced grass rendering around supported circuits."),
-                ("Tree FX", "Improves the appearance and movement of supported track vegetation."),
-            ],
-            "Reflections": [
-                ("Extra reflections", "Enables CSP's extended reflection system where supported."),
-                ("Adjustable reflection distance", "Controls how far reflected objects remain visible."),
-                ("Reflection faces per frame", "Limits reflection faces updated in each frame; higher values can increase GPU workload."),
-            ],
-            "Performance": [
-                ("Smart shadows", "Uses CSP shadow optimizations where supported."),
-                ("Optimized particles", "Uses optimized particle rendering for supported effects."),
-                ("Optimized smoke", "Uses CSP smoke optimizations where supported."),
-            ],
-            "Miscellaneous": [
-                ("Extended physics", "Enables supported CSP extended-physics features for compatible cars."),
-                ("GUI enhancements", "Enables additional interface features provided by CSP."),
-            ],
-        }
-        layout.addWidget(intro)
-        for group_name, entries in groups.items():
-            panel, pl = self.panel(group_name.upper())
-            for name, description in entries:
-                row = QHBoxLayout()
-                text_col = QVBoxLayout()
-                title = QLabel(name)
-                title.setObjectName("section")
-                detail = QLabel(description)
-                detail.setObjectName("muted")
-                detail.setWordWrap(True)
-                text_col.addWidget(title)
-                text_col.addWidget(detail)
-                row.addLayout(text_col, 1)
-                toggle = QCheckBox("Enabled")
-                toggle.setChecked(False)
-                row.addWidget(toggle)
-                pl.addLayout(row)
-                self.csp_setting_checks.append((name, toggle))
-            layout.addWidget(panel)
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        reset = QPushButton("Reset")
-        reset.clicked.connect(lambda: [toggle.setChecked(False) for _, toggle in self.csp_setting_checks])
-        buttons.addWidget(reset)
-        apply_btn = QPushButton("Apply Settings")
-        apply_btn.setObjectName("primarySmall")
-        apply_btn.clicked.connect(self.csp_settings_notice)
-        buttons.addWidget(apply_btn)
-        layout.addLayout(buttons)
-        return page
-
-    def csp_install_notice(self):
-        QMessageBox.information(self, "CSP installer", "CSP download and installation are not connected yet. This page is currently a UI foundation; no files have been changed.")
-
-    def csp_settings_notice(self):
-        QMessageBox.information(self, "CSP settings", "These controls are currently a UI prototype. They do not write to CSP configuration files yet.")
-
-    def uninstall_csp(self):
-        if not self.ac_root:
-            QMessageBox.information(self, "CSP", "Set the Assetto Corsa folder first.")
-            return
-        QMessageBox.information(self, "CSP", "Automatic CSP removal is not enabled yet. No game files have been changed.")
-
-    def check_csp(self):
-        if not self.ac_root:
-            QMessageBox.information(self, "CSP", "Set the Assetto Corsa folder first.")
-            return
-        extension = Path(self.ac_root) / "extension"
-        self.csp_installed = extension.is_dir()
-        self.csp_settings_button.setVisible(self.csp_installed)
-        self.csp_status.setText("CSP files detected" if self.csp_installed else "CSP not detected")
-        self.csp_version_label.setText("Installed version: unknown (version parser not implemented)")
-        self.home_csp_status.setText("CSP files detected — version unknown" if self.csp_installed else "CSP not detected")
-        if self.csp_installed:
-            self.navigate(8)
+    def preview(self, kind, name, variant=""):
+        if not name: return None
+        base = self.game() / "content" / kind / name
+        if kind == "cars":
+            found = [base / "skins" / variant / "preview.jpg"] + sorted(base.glob("skins/*/preview.*"))
         else:
-            self.navigate(7)
+            found = [base / "ui" / variant / "preview.png", base / "ui" / "preview.png"] + sorted(base.glob("ui/**/preview.*")) + sorted(base.glob("ui/**/outline.png"))
+        return next((p for p in found if p.is_file()), None)
 
-    def settings_page(self):
-        page, layout = self.page()
-        panel, pl = self.panel("LAUNCHER SETTINGS")
-        form = QFormLayout()
-        self.close_after = QCheckBox("Close manager while Assetto Corsa is running, then reopen it when the game exits")
-        self.close_after.setChecked(True)
-        form.addRow("Session behavior", self.close_after)
-        pl.addLayout(form)
-        layout.addWidget(panel)
-        return page
+    def layouts(self, track):
+        ui = self.game() / "content/tracks" / track / "ui"
+        return [n for n in folders(ui) if (ui / n / "ui_track.json").is_file()] if track else []
 
-    def choose_root(self):
-        folder = QFileDialog.getExistingDirectory(self, "Select Assetto Corsa installation folder", self.ac_root or str(Path.home()))
-        if folder:
-            self.ac_root = folder
-            self.root_label.setText(Path(folder).name)
-            self.refresh_contents()
-            self.check_csp_silent()
+    def choose_folder(self):
+        picked = QFileDialog.getExistingDirectory(self, "Folder that contains acs.exe")
+        if not picked: return
+        if not (Path(picked) / "acs.exe").is_file(): raise RuntimeError("acs.exe is not in that folder.")
+        self.ac_root = picked; self.saved.write_text(json.dumps({"root": picked})); self.car = self.track = ""
+        QMessageBox.information(self, APP_NAME, self.apply_all_fixes()); self.show_page("Home")
 
-    def check_csp_silent(self):
-        extension = Path(self.ac_root) / "extension"
-        self.csp_installed = extension.is_dir()
-        self.csp_settings_button.setVisible(self.csp_installed)
-        if hasattr(self, "csp_status"):
-            self.csp_status.setText("CSP files detected" if self.csp_installed else "CSP not detected")
-        if hasattr(self, "home_csp_status"):
-            self.home_csp_status.setText("CSP files detected — version unknown" if self.csp_installed else "CSP not detected")
+    def apply_all_fixes(self):
+        lines = []
+        for label, job in (("Font fix", self.install_font_fix), ("Proton fix", self.install_compatibility_fix)):
+            try: lines.append(f"{label}: {job()}")
+            except Exception as exc: lines.append(f"{label} failed: {exc}")
+        return "\n\n".join(lines)
+
+    def button(self, box, text, job, red=False):
+        b = QPushButton(text); b.clicked.connect(lambda _=False: self.guard(job)); box.addWidget(b)
+        if red: b.setObjectName(red if isinstance(red, str) else "blue")
+        return b
+
+    def settings_rows(self, box, specs):
+        grid = QGridLayout(); grid.setVerticalSpacing(9); box.addLayout(grid); fields = []
+        for r, (file, sec, key, label, lo, hi, best) in enumerate(specs):
+            text = read_ini(cfg_dir() / file).get(sec, key, fallback=None)
+            try: value = float(text)
+            except (TypeError, ValueError): value = float(best)
+            decimal = isinstance(best, float) or isinstance(hi, float) or isinstance(lo, float)
+            spin = QDoubleSpinBox() if decimal else QSpinBox()
+            spin.setButtonSymbols(QAbstractSpinBox.NoButtons); spin.setFixedWidth(120); spin.setKeyboardTracking(False)
+            if decimal: spin.setSingleStep(0.05)
+            if key == "RENDER_DISTANCE": hi = 1000000
+            slider = QSlider(Qt.Horizontal); scale = 100 if decimal else 1
+            slider.setRange(int(lo * scale), int((100000 if key == "RENDER_DISTANCE" else hi) * scale))
+            spin.setRange(min(lo, value), max(hi, value))
+            spin.setValue(value if decimal else int(value)); slider.setValue(int(value * scale))
+            slider.valueChanged.connect(lambda v, s=spin, k=scale: s.setValue(v / k if k > 1 else v))
+            spin.valueChanged.connect(lambda v, s=slider, k=scale: (s.blockSignals(True), s.setValue(int(round(v * k))), s.blockSignals(False)))
+            for col, w in enumerate((QLabel(label), slider, spin)): grid.addWidget(w, r, col)
+            fields.append((file, sec, key, spin, spin.value()))
+        grid.setColumnStretch(1, 1)
+        def apply():
+            changed = {}
+            for file, sec, key, spin, before in fields:
+                if spin.value() != before: changed.setdefault(file, {})[(sec, key)] = round(spin.value(), 2)
+            for file, values in changed.items():
+                set_ini(cfg_dir() / file, values)
+                if ("VIDEO", "SHADOW_MAP_SIZE") in values: self.shadow_bias(values[("VIDEO", "SHADOW_MAP_SIZE")] == -1)
+            QMessageBox.information(self, APP_NAME, "Saved." if changed else "Nothing changed.")
+        self.button(box, "Apply", apply, True)
+
+    def shadow_bias(self, off):
+        ini, bak = self.game() / "system/cfg/graphics.ini", self.game() / "system/cfg/graphics.ini.shadowbak"
+        if not off:
+            if bak.exists(): shutil.copy2(bak, ini); bak.unlink()
+            return
+        if not ini.is_file(): return
+        if not bak.exists(): shutil.copy2(ini, bak)
+        text = ini.read_text(encoding="utf-8", errors="replace")
+        ini.write_text(re.sub(r"(?m)^(SHADOW_MAP_BIAS\w*\s*=)[^;\r\n]*", r"\g<1>1.000000", text), encoding="utf-8")
+
+    def quick(self, grid, row, label, file, section, key, choices, default):
+        combo = QComboBox()
+        for text, value in choices: combo.addItem(text, value)
+        now = read_ini(cfg_dir() / file).get(section, key, fallback=default)
+        if combo.findData(now) < 0: combo.addItem(str(now), now)
+        combo.setCurrentIndex(combo.findData(now))
+        combo.currentIndexChanged.connect(lambda _: self.guard(lambda: set_ini(cfg_dir() / file, {(section, key): combo.currentData()})))
+        grid.addWidget(QLabel(label), row, 0); grid.addWidget(combo, row, 1)
+
+    def page_home(self, box):
+        row = QHBoxLayout(); box.addLayout(row)
+        modes = card(row, "Select Session Mode", 3); line = QHBoxLayout(); modes.addLayout(line); group = QButtonGroup(modes)
+        for name in ("Practice", "Hot Lap", "Race", "Drift", "Drag"):
+            b = QPushButton(name); b.setObjectName("mode"); b.setCheckable(True); b.setChecked(name == self.mode); group.addButton(b); line.addWidget(b)
+            b.clicked.connect(lambda _=False, n=name: setattr(self, "mode", n))
+        foes = QSpinBox(); foes.setRange(1, 23); foes.setValue(self.opponents); foes.setPrefix("Race opponents: ")
+        foes.valueChanged.connect(lambda v: setattr(self, "opponents", v)); modes.addWidget(foes)
+        sky = card(row, "Time and Weather", 2)
+        low, high = (0.0, 23.5) if self.csp_installed_now() else (8.0, 18.0)
+        self.hour = min(max(self.hour, low), high)
+        clock = QLabel(); slider = QSlider(Qt.Horizontal); slider.setRange(int(low * 2), int(high * 2)); slider.setValue(int(self.hour * 2))
+        def tick(v):
+            self.hour = v / 2; clock.setText(f"Time: {v // 2:02d}:{(v % 2) * 30:02d}")
+        slider.valueChanged.connect(tick); tick(slider.value()); sky.addWidget(clock); sky.addWidget(slider)
+        weather = QComboBox(); weather.addItems(folders(self.game() / "content/weather"))
+        if self.weather: weather.setCurrentText(self.weather)
+        self.weather = weather.currentText(); weather.currentTextChanged.connect(lambda t: setattr(self, "weather", t)); sky.addWidget(weather)
+
+        row = QHBoxLayout(); box.addLayout(row)
+        for kind, title, attr, sub in (("cars", "Select Car", "car", "skin"), ("tracks", "Select Track", "track", "layout")):
+            panel = card(row, title, 1); shot = QLabel(); shot.setAlignment(Qt.AlignCenter); shot.setFixedHeight(280); shot.setMinimumWidth(300); panel.addWidget(shot)
+            main, extra = QComboBox(), QComboBox(); panel.addWidget(main); panel.addWidget(extra)
+            main.addItems(folders(self.game() / "content" / kind))
+            if getattr(self, attr): main.setCurrentText(getattr(self, attr))
+            def draw(_=None, kind=kind, attr=attr, sub=sub, main=main, extra=extra, shot=shot):
+                setattr(self, sub, extra.currentText()); path = self.preview(kind, main.currentText(), extra.currentText())
+                if path: shot.setPixmap(QPixmap(str(path)).scaled(470, 280, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                else: shot.setText("No preview found")
+            def fill(_=None, kind=kind, attr=attr, sub=sub, main=main, extra=extra, draw=draw):
+                name = main.currentText(); setattr(self, attr, name); keep = getattr(self, sub)
+                extra.blockSignals(True); extra.clear()
+                extra.addItems(folders(self.game() / "content/cars" / name / "skins") if kind == "cars" and name else self.layouts(name) if kind == "tracks" else [])
+                if keep: extra.setCurrentText(keep)
+                extra.blockSignals(False); extra.setVisible(extra.count() > 0); draw()
+            main.currentTextChanged.connect(fill); extra.currentTextChanged.connect(draw); fill()
+
+        row = QHBoxLayout(); box.addLayout(row)
+        for text, target in (("Python / Lua Apps", "Apps"), ("Custom Shaders Patch", "CSP")):
+            b = QPushButton(text); b.setMinimumHeight(56); b.clicked.connect(lambda _=False, t=target: self.show_page(t)); row.addWidget(b, 1)
+        go = QPushButton("\u25b6  Launch Assetto Corsa"); go.setObjectName("launch"); go.clicked.connect(lambda _=False: self.guard(self.launch)); row.addWidget(go, 2)
+
+    def page_contents(self, box):
+        tabs = QHBoxLayout(); box.addLayout(tabs)
+        for kind, attr in (("cars", "car"), ("tracks", "track")):
+            column = card(tabs, kind.title(), 1); items = QListWidget(); items.addItems(folders(self.game() / "content" / kind)); items.setMinimumHeight(330)
+            shot = picture_of(None, 160); column.addWidget(items); column.addWidget(shot)
+            def pick(name, kind=kind, attr=attr, shot=shot):
+                setattr(self, attr, name); path = self.preview(kind, name)
+                if path: shot.setPixmap(QPixmap(str(path)).scaled(360, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                else: shot.setText("No preview")
+            items.currentTextChanged.connect(pick)
+            found = items.findItems(getattr(self, attr), Qt.MatchExactly)
+            if found: items.setCurrentItem(found[0])
+
+    def page_fix(self, box):
+        ready = bool(self.ac_root)
+        def say(job): QMessageBox.information(self, APP_NAME, job()); self.show_page("Fix")
+        both = card(box, "One tap")
+        both.addWidget(QLabel("Applies the font fix and the Proton fix together."))
+        self.button(both, "Fix everything", lambda: say(self.apply_all_fixes), "blue")
+        row = QHBoxLayout(); box.addLayout(row)
+        proton = card(row, "Proton fix", 1); proton.addWidget(QLabel("Installed" if ready and self._fix_is_installed() else "Not installed"))
+        self.button(proton, "Install Proton fix", lambda: say(self.install_compatibility_fix))
+        self.button(proton, "Undo Proton fix", lambda: say(self.undo_compatibility_fix))
+        font = card(row, "Font fix", 1)
+        have = ready and all((self.game() / f).is_file() for f in self.FIX_FONT_FILES)
+        font.addWidget(QLabel("Installed" if have else "Not installed"))
+        self.button(font, "Install font fix", lambda: say(self.install_font_fix))
+        self.button(font, "Use my own font ZIP", self.font_zip)
+
+    def launch(self):
+        game, car, track, mode = self.game(), self.car, self.track, self.mode
+        if not (game / "acs.exe").is_file() or not car or not track: raise RuntimeError("Set the game folder, then pick a car and track.")
+        cars = 1 + (self.opponents if mode == "Race" else 1 if mode == "Drag" else 0)
+        kind = {"Practice": 1, "Race": 3, "Hot Lap": 4, "Drift": 6, "Drag": 7}[mode]
+        spawn = {"Hot Lap": "HOTLAP_START", "Race": "START", "Drag": "START"}.get(mode, "PIT")
+        values = {("RACE", "MODEL"): car, ("RACE", "SKIN"): self.skin, ("RACE", "TRACK"): track, ("RACE", "CONFIG_TRACK"): self.layout,
+            ("RACE", "CARS"): cars, ("RACE", "RACE_LAPS"): 5, ("CAR_0", "MODEL"): "-", ("CAR_0", "SKIN"): self.skin,
+            ("SESSION_0", "NAME"): mode, ("SESSION_0", "TYPE"): kind, ("SESSION_0", "SPAWN_SET"): spawn,
+            ("SESSION_0", "DURATION_MINUTES"): 0 if mode == "Race" else 60, ("SESSION_0", "LAPS"): 5 if mode == "Race" else 0,
+            ("LIGHTING", "SUN_ANGLE"): (self.hour - 13) * 16}
+        for n in range(1, cars):
+            for key, value in (("MODEL", car), ("SKIN", self.skin), ("AI_LEVEL", 90), ("DRIVER_NAME", f"AI {n}")): values[(f"CAR_{n}", key)] = value
+        if self.weather: values[("WEATHER", "NAME")] = self.weather
+        set_ini(cfg_dir() / "race.ini", values)
+        if not (game / "steam_appid.txt").exists(): (game / "steam_appid.txt").write_text("244210")
+        if (game / "dwrite.dll").is_file(): os.environ["WINEDLLOVERRIDES"] = "dwrite=n,b"
+        process = subprocess.Popen([str(game / "acs.exe")], cwd=str(game))
+        if getattr(sys, "frozen", False):
+            me = str(Path(sys.executable).resolve())
+            subprocess.Popen([me, "--session-watcher", "--pid", str(process.pid), "--manager", me], creationflags=0x08000208, close_fds=True)
+            QApplication.quit()
+
+    def page_apps(self, box):
+        row = QHBoxLayout(); box.addLayout(row)
+        for kind in ("lua", "python"):
+            column = card(row, kind.title() + " apps", 1); items = QListWidget(); items.addItems(folders(self.game() / "apps" / kind)); items.setMinimumHeight(420); column.addWidget(items)
+
+    def page_csp(self, outer):
+        box = card(outer, "Custom Shaders Patch")
+        marker = self.game() / "extension/ac_manager_version.txt"
+        if self.csp_installed_now():
+            line = QHBoxLayout(); box.addLayout(line)
+            name = marker.read_text().strip() if marker.is_file() else "(version unknown)"
+            line.addWidget(QLabel(f"<b style='color:#35d07f'>CSP {name} installed</b>"), 1)
+            self.button(line, "Delete CSP", self.delete_csp, True)
+        else: box.addWidget(QLabel("CSP is not installed."))
+        version = QComboBox(); version.addItems(VERSIONS); box.addWidget(version)
+        status = QLabel(); state = {"text": "", "done": True}
+        def work(v, game):
+            try:
+                def fetch(scheme):
+                    return urllib.request.urlopen(urllib.request.Request(f"{scheme}://acstuff.club/patch/?get={v}", headers={"User-Agent": "Mozilla/5.0"}), timeout=30)
+                try: response = fetch("https")
+                except OSError: response = fetch("http")
+                data = io.BytesIO()
+                with response as source:
+                    while chunk := source.read(262144):
+                        data.write(chunk); state["text"] = f"Downloading: {data.tell() >> 20} MB"
+                with zipfile.ZipFile(data) as package:
+                    if "dwrite.dll" not in package.namelist(): raise ValueError("That download is not a CSP package.")
+                    state["text"] = "Extracting..."; package.extractall(game)
+                if os.name == "nt":
+                    import winreg
+                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Wine\DllOverrides") as key:
+                        winreg.SetValueEx(key, "dwrite", 0, winreg.REG_SZ, "native,builtin")
+                (game / "extension").mkdir(exist_ok=True); (game / "extension/ac_manager_version.txt").write_text(v)
+                state["text"] = f"CSP {v} installed."
+            except Exception as exc:
+                state["text"] = f"Failed: {exc}"
+            state["done"] = True
+        timer = QTimer(status)
+        def poll():
+            status.setText(state["text"])
+            if state["done"]:
+                timer.stop()
+                if state["text"].endswith("installed.") and self.stack.currentIndex() == self.names.index("CSP"): self.show_page("CSP")
+        timer.timeout.connect(poll)
+        def start():
+            if not (self.game() / "acs.exe").is_file(): raise RuntimeError("Set the game folder in Settings first.")
+            if not state["done"]: return
+            state.update(text="Connecting...", done=False); timer.start(300)
+            threading.Thread(target=work, args=(version.currentText(), self.game()), daemon=True).start()
+        self.button(box, "Download and install", start, True); box.addWidget(status)
+
+    def page_csp_settings(self, outer):
+        base, mine = self.game() / "extension/config", cfg_dir() / "extension"
+        if not hasattr(self, "pending"): self.pending = {}
+        names = sorted(p.name for p in base.glob("*.ini"))
+        files = QComboBox(); files.addItems(names); files.setCurrentText(getattr(self, "csp_file", names[0] if names else ""))
+        top = card(outer); bar = QHBoxLayout(); top.addLayout(bar)
+        def save_all():
+            for name, values in self.pending.items(): set_ini(mine / name, values)
+            QMessageBox.information(self, APP_NAME, "CSP settings saved." if self.pending else "Nothing changed."); self.pending.clear()
+        def export():
+            name = files.currentText()
+            if not name: raise RuntimeError("No CSP settings file to export.")
+            path, _ = QFileDialog.getSaveFileName(self, "Export CSP settings", str(Path.home() / name), "INI (*.ini)")
+            if not path: return
+            merged = read_ini(base / name)
+            merged.read_dict(read_ini(mine / name))
+            for (sec, key), value in self.pending.get(name, {}).items():
+                if not merged.has_section(sec): merged.add_section(sec)
+                merged.set(sec, key, value)
+            with open(path, "w", encoding="utf-8") as out: merged.write(out, space_around_delimiters=False)
+            QMessageBox.information(self, APP_NAME, "Exported " + path)
+        self.button(bar, "Save CSP settings", save_all, True); self.button(bar, "Import ZIP / INI", self.import_csp_settings); self.button(bar, "Export INI", export)
+        def keep(name, sec, key, value): self.pending.setdefault(name, {})[(sec, key)] = value
+        def current(name, sec, key, default):
+            return self.pending.get(name, {}).get((sec, key), read_ini(mine / name).get(sec, key, fallback=default)) or ""
+        split = QHBoxLayout(); card(outer).addLayout(split)
+        modules = QListWidget(); modules.setFixedWidth(250); modules.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff); split.addWidget(modules, 0, Qt.AlignTop)
+        detail = QWidget(); detail.setObjectName("in"); QVBoxLayout(detail).setContentsMargins(0,0,0,0); split.addWidget(detail, 1, Qt.AlignTop)
+        for name in names:
+            item = QListWidgetItem(name[:-4].replace("_", " ").upper()); item.setData(Qt.UserRole, name)
+            default = read_ini(base / name).get("BASIC", "ENABLED", fallback=None)
+            if default is not None:
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if current(name, "BASIC", "ENABLED", default) == "1" else Qt.Unchecked)
+            modules.addItem(item)
+        modules.setFixedHeight(sum(modules.sizeHintForRow(i) for i in range(modules.count())) + 24)
+
+        def note(form, text):
+            label = QLabel(text); label.setWordWrap(True); label.setTextFormat(Qt.PlainText); label.setStyleSheet("color:#a9a9b5;font-size:13px"); form.addRow(label)
+
+        def show(name):
+            self.csp_file = name; files.setCurrentText(name)
+            page = QWidget(); page.setObjectName("in"); form = QFormLayout(page); form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+            while detail.layout().count():
+                old = detail.layout().takeAt(0).widget(); old.hide(); old.deleteLater()
+            detail.layout().addWidget(page)
+            if not name: return
+            defaults, notes = read_ini(base / name), csp_notes(base / name)
+            about = next((x for x in defaults.sections() if x == "\u2139"), None)
+            head = QLabel(name[:-4].replace("_", " ").upper()); head.setStyleSheet("font-size:22px;font-weight:bold"); form.addRow(head)
+            if about:
+                for key in ("FULLNAME", "SHORT_DESCRIPTION", "DESCRIPTION"):
+                    if defaults.get(about, key, fallback=None): note(form, defaults.get(about, key))
+            for sec in defaults.sections():
+                if sec == about or [k for k, _ in defaults.items(sec)] in ([], ["ENABLED"]) and sec == "BASIC": continue
+                title = QLabel(f"<b>{sec.replace('_', ' ').title()}</b>"); form.addRow(title)
+                for key, default in defaults.items(sec):
+                    if key.upper().startswith("HINT"): note(form, default or ""); continue
+                    value = current(name, sec, key, default)
+                    if (sec, key) == ("BASIC", "ENABLED"): continue  # ticked in the list
+                    if value in ("0", "1") and "from " not in notes.get((sec, key), "").lower():
+                        w = QCheckBox(); w.setChecked(value == "1"); w.toggled.connect(lambda on, a=sec, b=key: keep(name, a, b, "1" if on else "0"))
+                    else:
+                        w = QLineEdit(value); w.textEdited.connect(lambda t, a=sec, b=key: keep(name, a, b, t))
+                    form.addRow(key.replace("_", " ").capitalize(), w)
+                    if notes.get((sec, key)): note(form, notes[(sec, key)])
+            area = self.stack.currentWidget()
+            if isinstance(area, QScrollArea): area.verticalScrollBar().setValue(0)
+
+        modules.itemChanged.connect(lambda it: keep(it.data(Qt.UserRole), "BASIC", "ENABLED", "1" if it.checkState() == Qt.Checked else "0"))
+        modules.currentItemChanged.connect(lambda it, _: show(it.data(Qt.UserRole)) if it else None)
+        start = files.currentText()
+        if names: modules.setCurrentRow(names.index(start) if start in names else 0)
+
+    def import_csp_settings(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "CSP settings", "", "CSP settings (*.zip *.ini)")
+        if not paths: return
+        target = cfg_dir() / "extension"; target.mkdir(parents=True, exist_ok=True); count = 0
+        def put(name, data):
+            dest = target / Path(name.replace("\\", "/")).name
+            if dest.exists(): shutil.copy2(dest, str(dest) + ".bak")
+            dest.write_bytes(data)
+        for path in map(Path, paths):
+            if path.suffix.lower() == ".zip":
+                with zipfile.ZipFile(path) as package:
+                    for name in package.namelist():
+                        if name.lower().endswith(".ini"): put(name, package.read(name)); count += 1
+            elif path.suffix.lower() == ".ini": put(path.name, path.read_bytes()); count += 1
+        QMessageBox.information(self, APP_NAME, f"Imported {count} settings files."); self.show_page("CSP Settings")
+
+    def tabs(self, box, names):
+        widget = QTabWidget(); box.addWidget(widget); layouts = []
+        for name in names:
+            page = QWidget(); column = QVBoxLayout(page); column.setContentsMargins(0,0,0,0)
+            widget.addTab(page, name); layouts.append(card(column)); column.addStretch()
+        widget.currentChanged.connect(lambda i, n=tuple(names): setattr(self, "tab_" + n[0].split()[0], i))
+        widget.setCurrentIndex(getattr(self, "tab_" + names[0].split()[0], 0))
+        return layouts
+
+    def gfx_path(self, file):
+        return self.game() / "system/cfg/graphics.ini" if file == G else cfg_dir() / file
+
+    def gfx_get(self, spec):
+        return read_ini(self.gfx_path(spec[0])).get(spec[1], spec[2], fallback=str(spec[5]))
+
+    def gfx_set(self, file, section, key, value):
+        value = f"{value:g}" if isinstance(value, float) else str(value)
+        if file != G:
+            set_ini(cfg_dir() / file, {(section, key): value})
+            if key == "SHADOW_MAP_SIZE": self.shadow_bias(value == "-1")
+            return
+        ini = self.gfx_path(G)  # edit in place so the game's comments survive
+        if not ini.is_file(): raise RuntimeError("system/cfg/graphics.ini was not found.")
+        if not Path(str(ini) + ".bak").exists(): shutil.copy2(ini, str(ini) + ".bak")
+        text = ini.read_text(encoding="utf-8", errors="replace")
+        text, found = re.subn(rf"(?m)^({key}[ \t]*=)[^;\r\n]*", lambda m: m.group(1) + value + " ", text)
+        if not found:
+            text, found = re.subn(rf"(?m)^\[{section}\].*$", lambda m: f"{m.group(0)}\n{key}={value}", text, count=1)
+            if not found: text += f"\n[{section}]\n{key}={value}\n"
+        ini.write_text(text, encoding="utf-8")
+
+    def gfx_row(self, grid, row, spec):
+        file, section, key, label, kind, default, extra = spec
+        save = lambda v: self.guard(lambda: self.gfx_set(file, section, key, v))
+        now = self.gfx_get(spec); grid.addWidget(QLabel(label), row, 0)
+        if kind == "c":
+            w = QCheckBox(); w.setChecked(now == "1"); w.toggled.connect(lambda on: save(int(on)))
+        elif kind == "o":
+            w = QComboBox()
+            for text, value in extra: w.addItem(text, value)
+            if w.findData(now) < 0: w.addItem(now, now)
+            w.setCurrentIndex(w.findData(now)); w.currentIndexChanged.connect(lambda _, w=w: save(w.currentData()))
+        else:
+            decimal = isinstance(default, float); scale = 100 if decimal else 1
+            w = QDoubleSpinBox() if decimal else QSpinBox(); w.setRange(*extra); w.setButtonSymbols(QAbstractSpinBox.NoButtons)
+            w.setKeyboardTracking(False); w.setFixedWidth(120)
+            try: value = float(now)
+            except ValueError: value = default
+            w.setValue(value if decimal else int(value))
+            bar = QSlider(Qt.Horizontal); top = 100000 if key == "RENDER_DISTANCE" else extra[1]
+            bar.setRange(int(extra[0] * scale), int(top * scale)); bar.setValue(int(value * scale))
+            bar.valueChanged.connect(lambda v: w.setValue(v / scale if decimal else v))
+            w.valueChanged.connect(lambda v: (bar.blockSignals(True), bar.setValue(int(v * scale)), bar.blockSignals(False), save(v)))
+            grid.addWidget(bar, row, 1); grid.addWidget(w, row, 2); return
+        grid.addWidget(w, row, 1, 1, 2)
+
+    def page_graphics(self, box):
+        presets = Path.home() / "ac_manager_presets"
+        def snapshot(path):
+            out = configparser.ConfigParser(interpolation=None); out.optionxform = str
+            for spec in ALL_GFX:
+                name = f"{spec[0]}|{spec[1]}"
+                if not out.has_section(name): out.add_section(name)
+                out.set(name, spec[2], self.gfx_get(spec))
+            with open(path, "w", encoding="utf-8") as f: out.write(f)
+        def load(path):
+            data, count = read_ini(Path(path)), 0
+            known = {(x[0], x[1], x[2]) for x in ALL_GFX}
+            for name in data.sections():
+                file, section = name.split("|", 1) if "|" in name else (V, name)
+                for key, value in data.items(name):
+                    if (file, section, key) in known and value is not None: self.gfx_set(file, section, key, value); count += 1
+            QMessageBox.information(self, APP_NAME, f"Loaded {count} settings."); self.show_page("Graphics")
+        def save_preset():
+            name, ok = QInputDialog.getText(self, "Save preset", "Preset name")
+            name = re.sub(r"[^\w -]", "", name).strip()
+            if ok and name: presets.mkdir(exist_ok=True); snapshot(presets / f"{name}.ini"); self.show_page("Graphics")
+        def load_file():
+            path, _ = QFileDialog.getOpenFileName(self, "Video preset", str(Path.home()), "INI (*.ini)")
+            if path: load(path)
+        def export():
+            path, _ = QFileDialog.getSaveFileName(self, "Export video settings", str(Path.home() / "video_settings.ini"), "INI (*.ini)")
+            if path: snapshot(path)
+        def reset():
+            if QMessageBox.question(self, APP_NAME, "Reset all graphics settings to defaults?") != QMessageBox.Yes: return
+            for x in ALL_GFX:
+                if x[0] == V: self.gfx_set(x[0], x[1], x[2], x[5])
+            self.show_page("Graphics")
+        bar = QHBoxLayout(); card(box).addLayout(bar)
+        chosen = QComboBox(); chosen.addItem("Preset..."); chosen.addItems(sorted(p.stem for p in presets.glob("*.ini"))); bar.addWidget(chosen, 1)
+        chosen.activated.connect(lambda i: i and self.guard(lambda: load(presets / f"{chosen.currentText()}.ini")))
+        for text, job in (("Save preset", save_preset), ("Load file", load_file), ("Export", export), ("Reset defaults", reset)): self.button(bar, text, job)
+
+        names = list(GFX); layouts = dict(zip(names, self.tabs(box, names)))
+        display = layouts["Display"]
+        fill = QPushButton("Auto-fill screen resolution"); fill.setObjectName("blue"); display.addWidget(fill)
+        size = QComboBox(); size.addItems(["Custom", "960x540", "1280x720", "1600x720", "1600x900", "1920x1080", "2400x1080", "2560x1440"]); display.addWidget(size)
+        line = QHBoxLayout(); display.addLayout(line); fields = []
+        for spec in SIZE_SPECS:
+            edit = QLineEdit(self.gfx_get(spec)); edit.setValidator(QIntValidator(1, 100000)); fields.append(edit)
+            line.addWidget(QLabel(spec[3])); line.addWidget(edit)
+        size.currentTextChanged.connect(lambda t: [f.setText(v) for f, v in zip(fields, t.split("x"))] if "x" in t else None)
+        def apply_size():
+            for spec, edit in zip(SIZE_SPECS, fields):
+                if edit.text(): self.gfx_set(spec[0], spec[1], spec[2], int(edit.text()))
+            QMessageBox.information(self, APP_NAME, "Resolution saved.")
+        def autofill():
+            screen = QApplication.primaryScreen(); area, ratio = screen.size(), screen.devicePixelRatio()
+            for f, v in zip(fields, (area.width() * ratio, area.height() * ratio, screen.refreshRate() or 60)): f.setText(str(round(v)))
+            apply_size()
+        self.button(line, "Apply resolution", apply_size, True)
+        fill.clicked.connect(lambda _=False: self.guard(autofill))
+        for tab, rows in GFX.items():
+            grid = QGridLayout(); layouts[tab].addLayout(grid)
+            for i, spec in enumerate(rows): self.gfx_row(grid, i, spec)
+
+        post = layouts["Post-processing"]; folder = self.game() / "system/cfg/ppfilters"
+        grid = QGridLayout(); post.addLayout(grid)
+        filters = sorted(p.stem for p in folder.glob("*.ini")) or ["default"]
+        self.gfx_row(grid, 0, (V, "POST_PROCESS", "FILTER", "PP filter", "o", "default", [(n, n) for n in filters]))
+        self.button(post, "Import PP filter (ZIP / INI)", self.import_ppfilter)
+
+    def import_ppfilter(self):
+        if not (self.game() / "acs.exe").is_file(): raise RuntimeError("Set the game folder first.")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Post-processing filter", "", "PP filters (*.zip *.ini)")
+        if not paths: return
+        target = self.game() / "system/cfg/ppfilters"; target.mkdir(parents=True, exist_ok=True); count = 0
+        for path in map(Path, paths):
+            if path.suffix.lower() == ".ini": shutil.copy2(path, target / path.name); count += 1; continue
+            with zipfile.ZipFile(path) as package:
+                files = [n for n in package.namelist() if not n.endswith("/")]
+                inside = [n for n in files if "ppfilters/" in n.replace("\\", "/").lower()]
+                for name in inside or [n for n in files if n.lower().endswith(".ini")]:
+                    flat = name.replace("\\", "/")
+                    relative = flat[flat.lower().index("ppfilters/") + 10:] if inside else Path(flat).name
+                    dest = self._safe_member_path(target, relative); dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(package.read(name)); count += 1
+        QMessageBox.information(self, APP_NAME, f"Imported {count} filter files."); self.show_page("Graphics")
+
+    def page_controls(self, box):
+        bindings, steering = self.tabs(box, ["Key Bindings", "Steering"])
+        top = QGridLayout(); bindings.addLayout(top)
+        self.quick(top, 0, "Input device", "controls.ini", "HEADER", "INPUT_METHOD", [("Keyboard", "KEYBOARD"), ("Gamepad", "X360"), ("Wheel", "WHEEL")], "KEYBOARD")
+        bindings.addWidget(QLabel("Tap a box, then press a key. Esc cancels."))
+        keys = QGridLayout(); bindings.addLayout(keys)
+        binds = (("Accelerate", "KEYBOARD", "GAS", "0x26"), ("Brake", "KEYBOARD", "BRAKE", "0x28"), ("Steer left", "KEYBOARD", "LEFT", "0x25"),
+                 ("Steer right", "KEYBOARD", "RIGHT", "0x27"), ("Gear up", "GEARUP", "KEY", "-1"), ("Gear down", "GEARDN", "KEY", "-1"), ("Handbrake", "HANDBRAKE", "KEY", "-1"))
+        for i, (label, sec, key, default) in enumerate(binds):
+            keys.addWidget(QLabel(label), i // 2, (i % 2) * 2); keys.addWidget(KeyButton(cfg_dir() / "controls.ini", sec, key, default), i // 2, (i % 2) * 2 + 1)
+        self.settings_rows(steering, PAGES["Controls"])
+
+    def install_font_fix(self):
+        if not (self.game() / "acs.exe").is_file(): raise RuntimeError("Set the game folder first.")
+        root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "fix_package/fonts/system"
+        added = 0
+        for relative in self.FIX_FONT_FILES:
+            target, source = self.game() / relative, root / Path(relative).name
+            if not source.is_file(): raise RuntimeError(f"Bundled font is missing: {source.name}")
+            if target.is_file():
+                if target.read_bytes() == source.read_bytes(): continue
+                if not Path(str(target) + ".bak").exists(): shutil.copy2(target, str(target) + ".bak")
+            target.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(source, target); added += 1
+        return f"{added} installed, {len(self.FIX_FONT_FILES) - added} already there."
+
+    def font_zip(self):
+        if not (self.game() / "acs.exe").is_file(): raise RuntimeError("Set the game folder first.")
+        path, _ = QFileDialog.getOpenFileName(self, "Font ZIP", "", "ZIP (*.zip)")
+        if not path: return
+        target = self.game() / "content/fonts/system"; target.mkdir(parents=True, exist_ok=True); count = 0
+        with zipfile.ZipFile(path) as package:
+            for name in package.namelist():
+                if name.lower().endswith(".ttf"):
+                    (target / Path(name.replace("\\", "/")).name).write_bytes(package.read(name)); count += 1
+        QMessageBox.information(self, APP_NAME, f"Installed {count} fonts.")
+
+    def do_import(self):
+        self.guard(self.import_mods)
+
+    def refresh_contents(self, *args):
+        self.show_page(self.names[self.stack.currentIndex()]); self.refresh_nav()
+
+    def refresh_apps(self, *args):
+        pass
 
     def detect_proton_version(self):
             """Return a Proton version only when the runtime exposes a recognizable value."""
@@ -698,16 +715,19 @@ class ACContentManager(QMainWindow):
             arm64ec = "arm64ec" in combined.lower() or os.environ.get("PROTON_ARM64EC", "").lower() in ("1", "true", "yes")
             return match.group(1), arm64ec
 
+    @staticmethod
     def _read_u16(data, offset):
             if offset < 0 or offset + 2 > len(data):
                 return 0
             return struct.unpack_from("<H", data, offset)[0]
 
+    @staticmethod
     def _read_u32(data, offset):
             if offset < 0 or offset + 4 > len(data):
                 return 0
             return struct.unpack_from("<I", data, offset)[0]
 
+    @classmethod
     def _pdb_streams(cls, data):
             """Read MSF 7.0 PDB streams, following the same layout as the original C++ fix."""
             if len(data) < 56 or data[:24] != b"Microsoft C/C++ MSF 7.00":
@@ -755,6 +775,7 @@ class ACContentManager(QMainWindow):
                 streams.append(gather(blocks, size))
             return streams, block_size
 
+    @classmethod
     def _make_public_symbol_table(cls, pdb_path, output_path):
             data = Path(pdb_path).read_bytes()
             streams, _ = cls._pdb_streams(data)
@@ -801,6 +822,7 @@ class ACContentManager(QMainWindow):
             temp_path.replace(output_path)
             return guid, found
 
+    @staticmethod
     def _fix_package_dll():
             candidates = []
             if getattr(sys, "_MEIPASS", None):
@@ -812,25 +834,11 @@ class ACContentManager(QMainWindow):
                     return candidate
             return None
 
+    @staticmethod
     def _fix_package_fonts():
-            """Locate the three bundled fallback fonts used by CSP."""
-            roots = []
-            if getattr(sys, "_MEIPASS", None):
-                roots.append(Path(sys._MEIPASS) / "fix_package" / "fonts" / "system")
-            roots.append(Path(sys.executable).resolve().parent / "fix_package" / "fonts" / "system")
-            roots.append(Path(__file__).resolve().parent / "fix_package" / "fonts" / "system")
-            result = {}
-            for relative in ACContentManager.FIX_FONT_FILES:
-                filename = Path(relative).name
-                source = next((base / filename for base in roots if (base / filename).is_file()), None)
-                if source is None:
-                    raise RuntimeError(f"The CSP fallback font package is incomplete: {filename} is missing.")
-                data = source.read_bytes()
-                if not (data.startswith(b"\x00\x01\x00\x00") or data.startswith(b"OTTO")):
-                    raise RuntimeError(f"The bundled font file is invalid: {filename}")
-                result[relative] = source
-            return result
+        return {}  # fonts are installed by install_font_fix
 
+    @staticmethod
     def _windows_system_dbghelp():
             if os.name != "nt":
                 raise RuntimeError("The compatibility installer must run inside the Windows/Wine runtime.")
@@ -843,6 +851,7 @@ class ACContentManager(QMainWindow):
                 raise RuntimeError(f"The runtime's original dbghelp.dll was not found: {source}")
             return source
 
+    @staticmethod
     def _pe_machine(path):
             with Path(path).open("rb") as stream:
                 if stream.read(2) != b"MZ":
@@ -860,6 +869,7 @@ class ACContentManager(QMainWindow):
                     raise ValueError("Invalid PE machine header.")
                 return struct.unpack("<H", machine)[0]
 
+    @staticmethod
     def _registry_snapshot():
             try:
                 import winreg
@@ -881,6 +891,7 @@ class ACContentManager(QMainWindow):
                 pass
             return snapshot
 
+    @staticmethod
     def _restore_registry(snapshot):
             import winreg
             path = ACContentManager.WINE_OVERRIDE_KEY
@@ -931,9 +942,9 @@ class ACContentManager(QMainWindow):
             if not (game / "acs.exe").is_file():
                 raise RuntimeError("acs.exe was not found in the selected game folder.")
             if self._fix_is_installed():
-                raise RuntimeError("The compatibility fix is already installed by this manager.")
+                return "Already installed."
             if self._fix_state_path().exists():
-                raise RuntimeError("A fix-state file already exists but could not be validated. Inspect it before changing game files.")
+                self.undo_compatibility_fix()  # half-removed install: restore, then reinstall
             proxy = self._fix_package_dll()
             if proxy is None:
                 raise RuntimeError("The compiled fix proxy is missing. Build/package fix_package\\dbghelp.dll with the included Windows build workflow first.")
@@ -941,12 +952,11 @@ class ACContentManager(QMainWindow):
                 raise RuntimeError("This fix package is x64-only. Both acs.exe and the proxy DLL must be 64-bit x86-64 PE files.")
             system_dbghelp = self._windows_system_dbghelp()
             packaged_fonts = self._fix_package_fonts()
-            for filename in ("dbghelp.dll",):
-                if (game / filename).exists():
-                    raise RuntimeError(f"An existing {filename} is already in the game folder. It was not overwritten; inspect it before installing this fix.")
             backup = game / self.FIX_BACKUP_NAME
-            if backup.exists():
-                raise RuntimeError(f"A previous backup folder already exists: {backup}. Undo or inspect that backup before reinstalling.")
+            if backup.exists():  # keep a leftover backup instead of refusing
+                n = 1
+                while (game / f"{self.FIX_BACKUP_NAME}.old{n}").exists(): n += 1
+                backup.rename(game / f"{self.FIX_BACKUP_NAME}.old{n}")
 
             generated_table = game / ".acs.publics.tsv.generated"
             registry_snapshot = self._registry_snapshot()
@@ -960,6 +970,7 @@ class ACContentManager(QMainWindow):
                 "files_backed_up": [],
                 "registry": registry_snapshot,
             }
+            originals = {f for f in self.FIX_FILES if (game / f).exists()}
             backup.mkdir(parents=True, exist_ok=False)
             state_temp = self._fix_state_path().with_suffix(".tmp")
             try:
@@ -995,9 +1006,9 @@ class ACContentManager(QMainWindow):
                     pass
                 for filename in self.FIX_FILES:
                     current = game / filename
-                    if current.exists():
-                        current.unlink()
                     saved = backup / filename
+                    if current.exists() and (filename not in originals or saved.exists()):
+                        current.unlink()
                     if saved.exists():
                         shutil.copy2(saved, current)
                 try:
@@ -1037,60 +1048,7 @@ class ACContentManager(QMainWindow):
             shutil.rmtree(backup, ignore_errors=True)
             return "Compatibility fix removed. Original files and Wine registry overrides were restored."
 
-    def open_fix_panel(self):
-            if not self.ac_root:
-                QMessageBox.information(self, "Proton Compatibility Fix", "Set the Assetto Corsa game folder first.")
-                return
-            version, arm64ec = self.detect_proton_version()
-            if version == "Unable to detect":
-                runtime = "Proton version: Unable to detect"
-            else:
-                runtime = f"Detected: Proton {version}" + (" ARM64EC" if arm64ec else "")
-            if self._fix_is_installed():
-                fix_status = "Fix status: Installed by this manager"
-            else:
-                fix_status = "Fix status: Not installed"
-            if version.startswith("9.") and arm64ec:
-                compatibility = "Proton 9 ARM64EC is the known-working baseline for this CSP setup."
-            else:
-                compatibility = "Newer/non-ARM64EC Proton builds may need this compatibility fix; exact runtime compatibility is not guaranteed."
-            proxy = self._fix_package_dll()
-            package_status = "Proxy package: available" if proxy else "Proxy package: missing (build the Windows fix package first)"
-            try:
-                self._fix_package_fonts()
-                font_status = "CSP fallback fonts: bundled (Segoe UI, Verdana, Verdana Italic)"
-            except Exception:
-                font_status = "CSP fallback fonts: missing from package"
-            message = f"{runtime}\n{compatibility}\n\n{fix_status}\n{package_status}\n{font_status}\n\nThe installer validates acs.pdb, installs CSP fallback fonts into content/fonts/system, backs up managed files and registry values, and restores them with Undo Fix."
-            box = QMessageBox(self)
-            box.setWindowTitle("Proton Compatibility Fix")
-            box.setText(message)
-            install_button = box.addButton("Install Fix", QMessageBox.AcceptRole)
-            undo_button = box.addButton("Undo Fix", QMessageBox.DestructiveRole)
-            box.addButton(QMessageBox.Close)
-            box.exec()
-            clicked = box.clickedButton()
-            if clicked not in (install_button, undo_button):
-                return
-            if clicked is install_button:
-                prompt = QMessageBox.question(self, "Install Compatibility Fix", "This will install the proxy DLL, the runtime's original dbghelp.dll copy, the generated symbol table, three CSP fallback fonts in content/fonts/system, and Wine overrides for acs.exe. Existing font files will be backed up and restored by Undo Fix. Continue?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-                if prompt != QMessageBox.Yes:
-                    return
-                try:
-                    result = self.install_compatibility_fix()
-                    QMessageBox.information(self, "Fix installed", result)
-                except Exception as exc:
-                    QMessageBox.critical(self, "Fix installation failed", str(exc))
-            else:
-                prompt = QMessageBox.question(self, "Undo Compatibility Fix", "Restore the original files and registry values saved by this manager?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-                if prompt != QMessageBox.Yes:
-                    return
-                try:
-                    result = self.undo_compatibility_fix()
-                    QMessageBox.information(self, "Fix removed", result)
-                except Exception as exc:
-                    QMessageBox.critical(self, "Undo Fix failed", str(exc))
-
+    @staticmethod
     def _safe_member_path(root: Path, member_name: str) -> Path:
             # Reject absolute paths, drive paths, and traversal before extraction.
             normalized = member_name.replace("\\", "/")
@@ -1138,6 +1096,7 @@ class ACContentManager(QMainWindow):
                 return
             raise RuntimeError("Choose a ZIP, 7Z, or RAR archive.")
 
+    @staticmethod
     def _classify_mod_roots(staging: Path):
             """Find likely mod roots from their contents, not from the archive filename."""
             found = []
@@ -1274,85 +1233,10 @@ class ACContentManager(QMainWindow):
                 summary += "\n\nIssues:\n" + "\n".join(errors[:8])
             QMessageBox.information(self, "Mod import results", summary)
 
-    def launch_game(self):
-        """Launch AC and optionally hand the return-to-manager task to a tiny detached process."""
-        if os.name != "nt":
-            QMessageBox.information(self, "Windows only", "The desktop launcher runs on Windows 10/11.")
-            return
-        if not self.ac_root:
-            QMessageBox.information(self, "Launch", "Set your Assetto Corsa folder first.")
-            return
-
-        game_exe = Path(self.ac_root) / "acs.exe"
-        if not game_exe.is_file():
-            QMessageBox.warning(self, "Launch", "Could not find acs.exe in the selected folder.")
-            return
-
-        try:
-            game_process = subprocess.Popen([str(game_exe)], cwd=str(game_exe.parent))
-        except Exception as exc:
-            QMessageBox.critical(self, "Launch failed", str(exc))
-            return
-
-        # Keep the original option, but enable it by default for the requested behavior.
-        if not (hasattr(self, "close_after") and self.close_after.isChecked()):
-            return
-
-        frozen = bool(getattr(sys, "frozen", False))
-        if frozen:
-            manager_path = Path(sys.executable).resolve()
-            command = [
-                str(manager_path), "--session-watcher",
-                "--pid", str(game_process.pid),
-                "--manager", str(manager_path),
-            ]
-            app_dir = manager_path.parent
-        else:
-            manager_path = Path(__file__).resolve()
-            pythonw = Path(sys.executable).with_name("pythonw.exe")
-            runner = pythonw if pythonw.is_file() else Path(sys.executable)
-            command = [
-                str(runner), str(manager_path), "--session-watcher",
-                "--pid", str(game_process.pid),
-                "--manager", str(manager_path),
-            ]
-            app_dir = manager_path.parent
-
-        flags = (
-            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        )
-        try:
-            subprocess.Popen(
-                command,
-                cwd=str(app_dir),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                close_fds=True,
-                creationflags=flags,
-            )
-        except Exception as exc:
-            QMessageBox.warning(
-                self,
-                "Automatic return unavailable",
-                "Assetto Corsa has started, but the background return process "
-                f"could not start. The manager will stay open.\n\n{exc}",
-            )
-            return
-
-        # The detached process now owns the reopen task; close the full UI.
-        self.close()
-
-
 def main():
-    app = QApplication(sys.argv)
-    app.setApplicationName(APP_NAME)
-    window = ACContentManager()
-    window.show()
+    app = QApplication(sys.argv); app.setStyle("Fusion"); app.setStyleSheet(STYLE)
+    window = ACContentManager(); window.show()
     return app.exec()
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
