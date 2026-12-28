@@ -26,17 +26,11 @@ jobs:
 
       - name: Build AC Content Manager
         run: |
-          pyinstaller --noconfirm --clean --console --onedir --collect-all PySide6 --collect-all shiboken6 --name "Assetto Corsa Content Manager" ac_content_manager.py
+          pyinstaller --noconfirm --clean --windowed --onedir --name "Assetto Corsa Content Manager" ac_content_manager.py
 
-      - name: Build QtCore Test
-        run: |
-          pyinstaller --noconfirm --clean --console --onedir --collect-all PySide6 --collect-all shiboken6 --name "QtCore Test" qtcore_test.py
-
-      - name: Upload Windows builds
+      - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
-          name: AC-Content-Manager-Diagnostic-Build
-          path: |
-            dist/Assetto Corsa Content Manager/
-            dist/QtCore Test/
+          name: Assetto-Corsa-Content-Manager-Windows
+          path: "dist/Assetto Corsa Content Manager/"
           if-no-files-found: error
