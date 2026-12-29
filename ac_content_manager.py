@@ -248,6 +248,43 @@ class KeyButton(QPushButton):
             except RuntimeError as exc: QMessageBox.warning(self, APP_NAME, str(exc))
         self.waiting = False; self.releaseKeyboard(); self.show_key()
 
+def acd_key(name):
+    """The data.acd key is derived from the car's folder name, using 32-bit integer maths."""
+    c = [ord(x) for x in name.lower()]; n = len(c)
+    def i32(v): return (v + 0x80000000) % 0x100000000 - 0x80000000
+    def div(a, b): return int(a / b)
+    k = [sum(c), 0, 0, 5763, 66, 101, 171, 171]
+    for i in range(0, n - 1, 2): k[1] = i32(i32(k[1] * c[i]) - c[i + 1])
+    for i in range(1, n - 3, 3): k[2] = i32(div(i32(k[2] * c[i]), c[i + 1] + 27) - 27 - c[i - 1])
+    for i in range(1, n): k[3] -= c[i]
+    for i in range(1, n - 4, 4): k[4] = i32((c[i - 1] + 15) * i32((c[i] + 15) * k[4]) + 22)
+    for i in range(0, n - 2, 2): k[5] -= c[i]
+    for i in range(0, n - 2, 2): k[6] = k[6] - div(k[6], c[i]) * c[i]
+    for i in range(0, n - 1): k[7] = div(k[7], c[i]) + c[i + 1]
+    return "-".join(str(v & 255) for v in k)
+
+
+def read_acd(raw, car):
+    key, files, pos = acd_key(car).encode(), {}, 0
+    def number():
+        nonlocal pos
+        value = int.from_bytes(raw[pos:pos + 4], "little", signed=True); pos += 4
+        return value
+    if number() == -1111: number()
+    else: pos = 0
+    while pos < len(raw):
+        length = number()
+        if not 0 < length < 260: raise RuntimeError("This data.acd could not be read. It may be protected.")
+        name = raw[pos:pos + length].decode("utf-8", "replace"); pos += length
+        size = number()
+        if size < 0 or pos + size * 4 > len(raw): raise RuntimeError("This data.acd could not be read. It may be protected.")
+        files[name] = bytes((b - key[i % len(key)]) & 255 for i, b in enumerate(raw[pos:pos + size * 4:4])); pos += size * 4
+    text = b"".join(v for n, v in files.items() if n.endswith(".ini"))
+    if not text or sum(b in (9, 10, 13) or 32 <= b < 127 for b in text) < len(text) * 0.9:
+        raise RuntimeError("Decoding gave unreadable files. Check the car folder still has its original name.")
+    return files
+
+
 class ACContentManager(QMainWindow):
     FIX_CORE_FILES = ["dbghelp.dll", "dbghelp_wine.dll", "acs.publics.tsv"]
     FIX_FONT_FILES = ["content/fonts/system/segoeui.ttf", "content/fonts/system/verdana.ttf", "content/fonts/system/verdanai.ttf"]
@@ -488,7 +525,7 @@ class ACContentManager(QMainWindow):
     def page_contents(self, box):
         row = QHBoxLayout(); box.addLayout(row)
         for kind, attr, sub, title, second in (("cars", "car", "skin", "Cars", "Livery"), ("tracks", "track", "layout", "Tracks", "Layout")):
-            panel = card(row, title, 1); shot = Preview(max(200, QApplication.primaryScreen().availableSize().height() - 340)); panel.addWidget(shot)
+            panel = card(row, title, 1); shot = Preview(max(200, QApplication.primaryScreen().availableSize().height() - 500)); panel.addWidget(shot)
             names, variants = QComboBox(), QComboBox()
             for text, combo in ((title[:-1], names), (second, variants)): panel.addWidget(QLabel(text)); panel.addWidget(combo)
             def draw(_=None, kind=kind, attr=attr, sub=sub, shot=shot):
@@ -510,6 +547,64 @@ class ACContentManager(QMainWindow):
             names.blockSignals(False)
             if items: pick(names.currentText())
             else: draw()
+        self.car_tools(box)
+
+    def car_tools(self, box):
+        tools = card(box, "Car tools (selected car)")
+        line = QHBoxLayout(); tools.addLayout(line); line.addWidget(QLabel("Sound from"))
+        donor = QComboBox(); donor.addItems(folders(self.game() / "content/cars")); line.addWidget(donor, 1)
+        buttons = QHBoxLayout(); tools.addLayout(buttons)
+        def done(job):
+            QMessageBox.information(self, APP_NAME, job())
+        self.button(buttons, "Change engine sound", lambda: done(lambda: self.swap_sound(self.car, donor.currentText())))
+        self.button(buttons, "Restore sound", lambda: done(lambda: self.restore_sound(self.car)))
+        self.button(buttons, "Extract data.acd", lambda: done(lambda: self.extract_acd(self.car)))
+
+    def car_folder(self, car):
+        folder = self.game() / "content/cars" / car
+        if not car or not folder.is_dir(): raise RuntimeError("Pick a car first.")
+        return folder
+
+    def swap_sound(self, car, donor):
+        target, source = self.car_folder(car), self.car_folder(donor)
+        if car == donor: raise RuntimeError("Pick a different car to take the sound from.")
+        bank = source / "sfx" / f"{donor}.bank"
+        if not bank.is_file(): raise RuntimeError(f"{donor} has no sound bank.")
+        own, shared = source / "sfx/GUIDs.txt", self.game() / "content/sfx/GUIDs.txt"
+        if own.is_file(): lines = own.read_text("utf-8-sig", "replace").splitlines()
+        elif shared.is_file():  # original cars are listed in the game's shared file
+            lines = [x for x in shared.read_text("utf-8-sig", "replace").splitlines()
+                     if re.search(r" (bus:|vca:|snapshot:|bank:/common)", x) or f"/cars/{donor}/" in x or x.endswith(f"bank:/{donor}")]
+        else: lines = []
+        if not any("/cars/" in x for x in lines): raise RuntimeError(f"No sound IDs were found for {donor}.")
+        lines = [re.sub(r"bank:/(?!common)(?!Master)[^\s]+$", lambda _: f"bank:/{car}",
+                        re.sub(r"event:/cars/[^/\s]+/", lambda _: f"event:/cars/{car}/", x)) for x in lines]
+        data = bank.read_bytes()
+        sfx, backup = target / "sfx", target / "sfx_original"
+        if sfx.is_dir() and not backup.exists(): shutil.copytree(sfx, backup)  # kept once: the true original
+        sfx.mkdir(exist_ok=True)
+        (sfx / f"{car}.bank").write_bytes(data)
+        (sfx / "GUIDs.txt").write_text("\n".join(lines) + "\n", "utf-8")
+        return f"{car} now uses the engine sound of {donor}."
+
+    def restore_sound(self, car):
+        folder = self.car_folder(car)
+        if not (folder / "sfx_original").is_dir(): raise RuntimeError("This car's sound has not been changed here.")
+        shutil.rmtree(folder / "sfx", ignore_errors=True); (folder / "sfx_original").rename(folder / "sfx")
+        return f"Original sound restored for {car}."
+
+    def extract_acd(self, car):
+        folder = self.car_folder(car)
+        acd, data = folder / "data.acd", folder / "data"
+        if not acd.is_file(): raise RuntimeError("This car has no data.acd.")
+        if data.exists(): raise RuntimeError("This car already has a data folder.")
+        files = read_acd(acd.read_bytes(), car)
+        data.mkdir()
+        for name, content in files.items():
+            target = self._safe_member_path(data, name); target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        acd.rename(folder / "data.acd.bak")
+        return f"Extracted {len(files)} files to {data}. The original is kept as data.acd.bak."
 
     def page_fix(self, box):
         ready = (self.game() / "acs.exe").is_file()
