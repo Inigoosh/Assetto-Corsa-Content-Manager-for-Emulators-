@@ -810,24 +810,42 @@ class ACContentManager(QMainWindow):
         if not values: raise RuntimeError(f"{filename} has no settings in it.")
         known = {f.name.lower(): f for f in (self.game() / "extension/config").glob("*.ini")}
         if not known: raise RuntimeError("Install CSP and set the game folder first.")
-        wanted = re.sub(r"(\s*\(\d+\)| - copy)+(?=\.ini$)", "", Path(filename).name.lower())  # "general (1).ini"
-        match = known.get(wanted)
-        if not match:  # renamed file: find the module whose settings it shares
-            def score(f):
-                base = read_ini(f)
-                return sum(base.has_option(s, k) for s, k in values if s != "BASIC") / len(values)
-            best = max(known.values(), key=score)
-            if score(best) < 0.6: raise RuntimeError(f"{filename} does not match any CSP module. Name it like the module, for example general.ini.")
-            match = best
-        set_ini(cfg_dir() / "extension" / match.name, values)
-        getattr(self, "pending", {}).pop(match.name, None)
-        self.csp_file = match.name  # show what was just imported
-        return match.name
+        folder = cfg_dir() / "extension"
+        groups = {}  # module file -> {(section, key): value}
+        full = [x for x in new.sections() if ":" in x]
+        if full:  # full preset: sections are named MODULE:SECTION
+            listed = new.get("CONFIGURATION", "AFFECTED_SECTIONS", fallback="")
+            modules = {x.strip().lower() + ".ini" for x in listed.split(",") if x.strip()}
+            modules |= {x.split(":")[0].lower() + ".ini" for x in full}
+            groups = {known[m].name: {} for m in modules if m in known}
+            for (sec, key), value in values.items():
+                module, _, section = sec.partition(":")
+                target = known.get(module.lower() + ".ini")
+                if section and target: groups[target.name][(section, key)] = value
+        else:
+            wanted = re.sub(r"(\s*\(\d+\)| - copy)+(?=\.ini$)", "", Path(filename).name.lower())
+            if wanted in known: groups[known[wanted].name] = values
+            else:  # any other name: send each setting to the one module that has it
+                configs = {f.name: read_ini(f) for f in known.values()}
+                for (sec, key), value in values.items():
+                    owners = [n for n, c in configs.items() if c.has_option(sec, key)]
+                    if len(owners) == 1: groups.setdefault(owners[0], {})[(sec, key)] = value
+        if not groups: raise RuntimeError(f"No installed CSP module uses the settings in {filename}.")
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, items in groups.items():
+            if full:  # a full preset replaces the module; anything it leaves out goes back to default
+                old = folder / name
+                if old.exists(): shutil.copy2(old, str(old) + ".bak"); old.unlink()
+            if items: set_ini(folder / name, items)
+            getattr(self, "pending", {}).pop(name, None)
+        self.csp_file = sorted(groups)[0]
+        return ", ".join(sorted(groups)) if len(groups) < 4 else f"{len(groups)} CSP modules"
 
     def import_csp_settings(self):
         paths = self.pick_files("CSP settings", "CSP settings (*.zip *.ini *.7z *.rar)")
         if not paths: return
         done, problems = [], []
+        self.save_csp_preset("Before last import")
         def put(name, data):
             try: done.append(self.apply_csp_ini(Path(name.replace("\\", "/")).name, data))
             except Exception as exc: problems.append(str(exc))
@@ -925,6 +943,7 @@ class ACContentManager(QMainWindow):
         else:
             target = self.game() / "system/cfg/ppfilters" / path.name
         if kind == kinds[0]:
+            self.save_csp_preset("Before last import")
             done = self.apply_csp_ini(path.name, path.read_bytes()); self.save_csp_preset(path.stem)
             return f"{kind}: {done}"
         target.parent.mkdir(parents=True, exist_ok=True)
