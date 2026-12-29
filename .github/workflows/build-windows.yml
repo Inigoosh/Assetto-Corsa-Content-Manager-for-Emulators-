@@ -21,7 +21,8 @@ jobs:
             "fix_package/fonts/system/segoeui.ttf",
             "fix_package/fonts/system/verdana.ttf",
             "fix_package/fonts/system/verdanai.ttf",
-            "session_watcher.py"
+            "session_watcher.py",
+            "app.ico"
           )
           foreach ($item in $required) {
             if (!(Test-Path $item)) { throw "Required project file is missing: $item" }
@@ -57,7 +58,8 @@ jobs:
       - name: Build manager
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --windowed --onedir --name "Assetto Corsa Content Manager" --hidden-import session_watcher --add-binary "fix_package\dbghelp.dll;fix_package" --add-data "fix_package\fonts;fix_package\fonts" ac_content_manager.py
+          Set-Content -Path scale_hook.py -Value 'import os; os.environ["QT_SCALE_FACTOR"] = "1.25"'
+          pyinstaller --noconfirm --clean --windowed --onedir --icon app.ico --runtime-hook scale_hook.py --name "Assetto Corsa Content Manager" --hidden-import session_watcher --add-binary "fix_package\dbghelp.dll;fix_package" --add-data "fix_package\fonts;fix_package\fonts" ac_content_manager.py
 
       - name: Verify build output
         shell: pwsh
