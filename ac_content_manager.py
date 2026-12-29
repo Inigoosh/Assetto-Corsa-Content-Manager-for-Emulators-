@@ -9,7 +9,9 @@ if "--session-watcher" in sys.argv[1:]:
     from session_watcher import main as _watch
     raise SystemExit(_watch([a for a in sys.argv[1:] if a != "--session-watcher"]))
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QPixmap, QIntValidator
+from PySide6.QtGui import QColor, QPixmap, QIntValidator, QConicalGradient, QRadialGradient
+from PySide6.QtCore import QPointF
+import math
 from PySide6.QtWidgets import *
 
 APP_NAME = "Assetto Corsa Content Manager"
@@ -364,6 +366,47 @@ class Preview(QWidget):
             self.ready = self.picture.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation); self.ready.setDevicePixelRatio(sharp)
         paint.drawPixmap(round((self.width() - size.width() / sharp) / 2), round((self.height() - size.height() / sharp) / 2), self.ready)
 
+class ColourWheel(QWidget):
+    """Hue goes round the circle, strength goes from the middle to the edge."""
+    def __init__(self, colour, changed):
+        super().__init__(); self.setFixedSize(260, 260); self.changed = changed
+        self.hue, self.sat = max(colour.hsvHueF(), 0.0), colour.hsvSaturationF()
+
+    def paintEvent(self, event):
+        paint = QPainter(self); paint.setRenderHint(QPainter.Antialiasing); paint.setPen(Qt.NoPen)
+        middle = QPointF(130, 130)
+        hues = QConicalGradient(middle, 0)
+        for n in range(13): hues.setColorAt(n / 12, QColor.fromHsvF((n % 12) / 12, 1, 1))
+        paint.setBrush(hues); paint.drawEllipse(middle, 125, 125)
+        white = QRadialGradient(middle, 125); white.setColorAt(0, QColor(255, 255, 255)); white.setColorAt(1, QColor(255, 255, 255, 0))
+        paint.setBrush(white); paint.drawEllipse(middle, 125, 125)
+        angle = self.hue * 2 * math.pi
+        paint.setPen(QColor("#000000")); paint.setBrush(Qt.NoBrush)
+        paint.drawEllipse(middle + QPointF(math.cos(angle), -math.sin(angle)) * (self.sat * 125), 7, 7)
+
+    def mousePressEvent(self, event):
+        x, y = event.position().x() - 130, 130 - event.position().y()
+        self.hue = (math.atan2(y, x) / (2 * math.pi)) % 1.0
+        self.sat = min(math.hypot(x, y) / 125, 1.0)
+        self.update(); self.changed()
+
+    mouseMoveEvent = mousePressEvent
+
+
+def pick_colour(parent, start):
+    """Show the colour wheel; returns "#rrggbb", or "" when cancelled."""
+    dialog = QDialog(parent); dialog.setWindowTitle("Accent colour"); layout = QVBoxLayout(dialog)
+    light, sample = QSlider(Qt.Horizontal), QLabel()
+    light.setRange(35, 100); light.setValue(round(QColor(start).valueF() * 100)); sample.setFixedHeight(28)
+    def current(): return QColor.fromHsvF(wheel.hue, wheel.sat, light.value() / 100).name()
+    def show(): sample.setStyleSheet(f"background:{current()};border-radius:6px")
+    wheel = ColourWheel(QColor(start), show); light.valueChanged.connect(lambda _: show()); show()
+    layout.addWidget(wheel, 0, Qt.AlignCenter); layout.addWidget(QLabel("Brightness")); layout.addWidget(light); layout.addWidget(sample)
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); layout.addWidget(buttons)
+    buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject)
+    return current() if dialog.exec() else ""
+
+
 class KeyButton(QPushButton):
     def __init__(self, path, section, key, default):
         super().__init__(); self.path, self.slot, self.waiting = path, (section, key), False
@@ -449,14 +492,17 @@ class ACContentManager(QMainWindow):
         self.skins, self.track_layouts = dict(kept.get("skins", {})), dict(kept.get("track_layouts", {}))
         if self.car and self.skin: self.skins.setdefault(self.car, self.skin)
         if self.track and self.layout: self.track_layouts.setdefault(self.track, self.layout)
+        self.accent, self.wallpaper = str(kept.get("accent", "#c62f25")), str(kept.get("wallpaper", ""))
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", self.accent): self.accent = "#c62f25"
+        self.backdrop, self.backdrop_ready = QPixmap(self.wallpaper) if self.wallpaper else QPixmap(), None
         body = QWidget(); self.setCentralWidget(body); row = QHBoxLayout(body); row.setContentsMargins(0,0,0,0)
         side = QFrame(); side.setObjectName("side"); side.setFixedWidth(230); row.addWidget(side); nav = QVBoxLayout(side)
-        logo = QLabel("<div align='center'><span style='font-size:44px'><b><i>AC<span style='color:#c62f25'>//</span></i></b></span><br><b>CONTENT MANAGER</b></div>"); nav.addWidget(logo); nav.addSpacing(18)
+        self.logo = logo = QLabel("<div align='center'><span style='font-size:44px'><b><i>AC<span style='color:#c62f25'>//</span></i></b></span><br><b>CONTENT MANAGER</b></div>"); nav.addWidget(logo); nav.addSpacing(18)
         right = QVBoxLayout(); right.setContentsMargins(22,16,22,16); row.addLayout(right, 1)
         top = QHBoxLayout(); right.addLayout(top); titles = QVBoxLayout(); top.addLayout(titles, 1)
         self.title, self.subtitle = QLabel(), QLabel(); self.title.setStyleSheet("font-size:32px;font-weight:bold"); self.subtitle.setStyleSheet("color:#a9a9b5")
         titles.addWidget(self.title); titles.addWidget(self.subtitle)
-        for text, job in (("+ Import", self.do_import), ("Fix", lambda: self.show_page("Fix")), ("Game Folder", self.choose_folder), ("UI Size", self.choose_ui_size), ("Exit", self.close)):
+        for text, job in (("+ Import", self.do_import), ("Fix", lambda: self.show_page("Fix")), ("Game Folder", self.choose_folder), ("UI Size", self.choose_ui_size), ("Theme", self.choose_theme), ("Exit", self.close)):
             b = QPushButton(text); b.clicked.connect(lambda _=False, j=job: self.guard(j)); top.addWidget(b, 0, Qt.AlignTop)
         self.stack = QStackedWidget(); right.addWidget(self.stack)
         menu = ["Home", "Contents", "Controls", "Assists", "Graphics", "Audio", "Apps", "CSP", "CSP Settings"]
@@ -466,12 +512,13 @@ class ACContentManager(QMainWindow):
             if name in menu:
                 b = QPushButton(name); b.setObjectName("nav"); b.setCheckable(True); b.setAutoExclusive(True)
                 b.clicked.connect(lambda _=False, n=name: self.guard(lambda: self.show_page(n))); nav.addWidget(b); self.buttons[name] = b
-        nav.addStretch(); self.show_page("Home")
+        nav.addStretch(); self.apply_theme(); self.show_page("Home")
 
     def save_state(self):
         keys = ("car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn", "skins", "track_layouts")
         data = {key: getattr(self, key) for key in keys}
         data["root"], data["ui_size"] = self.ac_root, self.ui_size
+        data["accent"], data["wallpaper"] = self.accent, self.wallpaper
         try:  # write a temp file first, so a killed app cannot leave a half-written save
             temp = self.saved.with_name(self.saved.name + ".tmp")
             temp.write_text(json.dumps(data)); temp.replace(self.saved)
@@ -488,6 +535,50 @@ class ACContentManager(QMainWindow):
 
     def closeEvent(self, event):
         self.save_state(); super().closeEvent(event)
+
+    def apply_theme(self):
+        shade = QColor(self.accent).darker(330).name()
+        QApplication.instance().setStyleSheet(STYLE.replace("#c62f25", self.accent).replace("#3a1715", shade))
+        self.logo.setText(f"<div align='center'><span style='font-size:44px'><b><i>AC<span style='color:{self.accent}'>//</span></i></b></span><br><b>CONTENT MANAGER</b></div>")
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.backdrop.isNull(): return
+        if self.backdrop_ready is None or self.backdrop_ready[0] != self.size():
+            self.backdrop_ready = (self.size(), self.backdrop.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+        picture = self.backdrop_ready[1]; paint = QPainter(self)
+        paint.drawPixmap((self.width() - picture.width()) // 2, (self.height() - picture.height()) // 2, picture)
+        paint.fillRect(self.rect(), QColor(8, 10, 14, 150))  # dim it so text stays readable
+
+    def set_wallpaper(self, path):
+        picture = QPixmap(path) if path else QPixmap()
+        if path and picture.isNull(): raise RuntimeError("That picture could not be opened. Try a JPG or PNG.")
+        if path:  # keep a copy, so moving or deleting the original changes nothing
+            copy = Path.home() / (".ac_manager_wallpaper" + Path(path).suffix.lower())
+            if Path(path).resolve() != copy.resolve(): shutil.copy2(path, copy)
+            path = str(copy)
+        self.wallpaper, self.backdrop, self.backdrop_ready = path, picture, None
+
+    def choose_theme(self):
+        choice, ok = QInputDialog.getItem(self, "Theme", "Change:", ["Accent colour", "Wallpaper", "Remove wallpaper", "Reset theme"], 0, False)
+        if not ok: return
+        if choice == "Accent colour":
+            colours = {"Red": "#c62f25", "Blue": "#1f6fd1", "Green": "#23884a", "Orange": "#d9661a", "Purple": "#7b45c4", "Pink": "#c4306f", "Teal": "#128a8a"}
+            name, ok = QInputDialog.getItem(self, "Accent colour", "Colour:", list(colours) + ["Colour wheel..."], 0, False)
+            if not ok: return
+            if name in colours: self.accent = colours[name]
+            else:
+                colour = pick_colour(self, self.accent)
+                if not colour: return
+                self.accent = colour
+        elif choice == "Wallpaper":
+            picked = self.pick_files("Choose a wallpaper", "Pictures (*.png *.jpg *.jpeg *.bmp)")
+            if not picked: return
+            self.set_wallpaper(picked[0])
+        elif choice == "Remove wallpaper": self.set_wallpaper("")
+        else: self.accent = "#c62f25"; self.set_wallpaper("")
+        self.save_state(); self.apply_theme(); self.show_page(self.names[self.stack.currentIndex()])
 
     def choose_ui_size(self):
         labels = [x if x == "Auto" else x + "%" for x in UI_SIZES]
@@ -1341,7 +1432,7 @@ class ACContentManager(QMainWindow):
         for group in groups:
             column = QVBoxLayout(); columns.addLayout(column, 1)
             for title, binds in group:
-                head = QLabel(title); head.setStyleSheet("color:#c62f25;font-weight:bold;font-size:19px"); column.addWidget(head)
+                head = QLabel(title); head.setStyleSheet(f"color:{self.accent};font-weight:bold;font-size:19px"); column.addWidget(head)
                 grid = QGridLayout(); grid.setVerticalSpacing(8); grid.setColumnStretch(0, 1); column.addLayout(grid)
                 for i, (label, section, name, default) in enumerate(binds):
                     b = KeyButton(cfg_dir() / "controls.ini", section, name, default); b.setFixedWidth(190)
