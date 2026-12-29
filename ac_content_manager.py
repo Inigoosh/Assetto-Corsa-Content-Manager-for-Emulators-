@@ -1,33 +1,40 @@
 from __future__ import annotations
-import base64, configparser, ctypes, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, urllib.request, zipfile
+import functools
+from PySide6.QtGui import QImageReader
+from PySide6.QtCore import QRectF, QSize, QUrl
+from PySide6.QtGui import QPainter, QPainterPath, QShortcut, QKeySequence
+import base64, configparser, ctypes, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, urllib.request, zipfile, time
 from pathlib import Path
 if "--session-watcher" in sys.argv[1:]:
     from session_watcher import main as _watch
     raise SystemExit(_watch([a for a in sys.argv[1:] if a != "--session-watcher"]))
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QColor, QPixmap, QIntValidator
+from PySide6.QtGui import QPixmap, QIntValidator
 from PySide6.QtWidgets import *
 
 APP_NAME = "Assetto Corsa Content Manager"
-STYLE = """QWidget{background:#0b0b0f;color:#eef2fb;font-size:17px}
-QLabel,QCheckBox{background:transparent} QFrame#card,QFrame#card QWidget#in{background:#141419} QFrame#card{border:1px solid #26262f;border-radius:12px}
-QFrame#side{background:#101014;border-right:1px solid #26262f}
-QPushButton{background:#1b1b22;border:1px solid #2e2e38;border-radius:8px;padding:12px 18px} QPushButton:hover{border-color:#e0102a}
-QPushButton#mode{padding:16px 4px;font-weight:bold} QPushButton#mode:checked{border:2px solid #e0102a;background:#2a0d14}
+STYLE = """QWidget{font-family:"Segoe UI";background:transparent;color:#e8e8e8;font-size:17px}
+QLabel,QCheckBox{background:transparent} QFrame#card,QFrame#card QWidget#in{background:transparent} QFrame#card{background:rgba(255,255,255,14);border:1px solid rgba(255,255,255,28);border-radius:10px}
+QFrame#side{background:transparent;border-right:1px solid rgba(255,255,255,28)}
+QPushButton{background:rgba(255,255,255,18);border:1px solid rgba(255,255,255,40);border-radius:10px;padding:12px 18px} QPushButton:hover{border-color:#c62f25}
+QPushButton#mode{padding:16px 4px;font-weight:bold} QPushButton#mode:checked{border:2px solid #c62f25;background:#3a1715}
 QPushButton#nav{background:transparent;border:0;text-align:left;padding:11px 18px}
-QPushButton#nav:checked,QPushButton#blue{background:#e0102a;border:0;font-weight:bold}
-QPushButton#launch{background:#e0102a;font-size:20px;font-weight:bold;padding:17px}
-QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QListWidget{background:#1b1b22;border:1px solid #2e2e38;border-radius:7px;padding:7px}
-QLineEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus{border-color:#e0102a}
-QListWidget::item{padding:8px 6px} QListWidget::indicator{width:18px;height:18px;margin-right:10px;border:2px solid #8a8a98;border-radius:4px;background:#0b0b0f}
-QListWidget::indicator:checked{background:#e0102a;border-color:#ffffff} QListWidget::indicator:disabled{background:#4a4a55;border-color:#6a6a78} QListWidget::item:selected{background:#e0102a}
-QSlider{background:transparent} QSlider::groove:horizontal{height:6px;background:#2e2e38;border-radius:3px}
-QSlider::sub-page:horizontal{background:#e0102a} QSlider::handle:horizontal{background:#fff;width:16px;margin:-5px 0;border-radius:8px}
-QScrollArea{border:0}  QTabWidget::pane{border:0} QTabBar{background:transparent}
-QTabBar::tab{background:#1b1b22;border:1px solid #2e2e38;border-radius:8px;padding:10px 22px;margin:0 6px 10px 0} QTabBar::tab:selected{background:#e0102a;border-color:#e0102a;font-weight:bold}
-QCheckBox::indicator{width:20px;height:20px;border:2px solid #6a6a78;border-radius:5px} QCheckBox::indicator:checked{background:#e0102a;border-color:#e0102a} QScrollBar:vertical{background:#0b0b0f;width:18px} QScrollBar::handle:vertical{background:#2e2e38;border-radius:5px;min-height:30px}
-QScrollBar::add-line,QScrollBar::sub-line{height:0}"""
-SUBTITLES = {"Home":"Your garage, circuits and session setup.","Contents":"Browse installed cars and tracks.","Fix":"Proton and font fixes.",
+QPushButton#nav:checked,QPushButton#blue{background:#c62f25;border:0;font-weight:bold}
+QPushButton#launch{background:#c62f25;font-size:20px;font-weight:bold;padding:17px}
+QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QListWidget{background:rgba(255,255,255,18);border:1px solid rgba(255,255,255,40);border-radius:10px;padding:7px}
+QLineEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus{border-color:#c62f25}
+QListWidget::item{padding:8px 6px} QListWidget::indicator{width:18px;height:18px;margin-right:10px;border:2px solid #8a8a98;border-radius:4px;background:transparent}
+QListWidget::indicator:checked{background:#c62f25;border-color:#ffffff} QListWidget::indicator:disabled{background:#4a4a55;border-color:#6a6a78} QListWidget::item:selected{background:#c62f25}
+QSlider{background:transparent} QSlider::groove:horizontal{height:6px;background:rgba(255,255,255,40);border-radius:3px}
+QSlider::sub-page:horizontal{background:#c62f25} QSlider::handle:horizontal{background:#fff;width:16px;margin:-5px 0;border-radius:10px}
+QScrollArea{border:0} QWidget#row,QWidget#row QCheckBox,QWidget#row QLabel{background:transparent}  QTabWidget::pane{border:0} QTabBar{background:transparent}
+QTabBar::tab{background:rgba(255,255,255,18);border:1px solid rgba(255,255,255,40);border-radius:10px;padding:10px 22px;margin:0 6px 10px 0} QTabBar::tab:selected{background:#c62f25;border-color:#c62f25;font-weight:bold}
+QCheckBox::indicator{width:20px;height:20px;border:2px solid #6a6a78;border-radius:5px} QCheckBox::indicator:checked{background:#c62f25;border-color:#ffffff} QScrollBar:vertical{background:transparent;width:18px} QScrollBar::handle:vertical{background:rgba(255,255,255,40);border-radius:5px;min-height:30px}
+QScrollBar::add-line,QScrollBar::sub-line{height:0}
+QMainWindow,QDialog{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #2a3340,stop:0.45 #171b22,stop:1 #0e1014)}
+QComboBox QAbstractItemView,QMenu,QToolTip{background:#232a34;color:#e8e8e8;selection-background-color:#c62f25}"""
+
+SUBTITLES = {"Home":"","Contents":"Browse installed cars and tracks.","Fix":"Proton and font fixes.",
  "Graphics":"Adjust display, details, effects and mirrors. Type any value.","Controls":"Steering response.","Assists":"Driving aids for your next session.",
  "Audio":"Game audio levels.","Apps":"Installed Lua and Python apps.","CSP":"Install Custom Shaders Patch.","CSP Settings":"Edit, save and import CSP settings."}
 
@@ -184,6 +191,36 @@ def csp_notes(path):
             notes[(section, key.strip())] = " ".join(above + [beside]).strip(); above = []
     return notes
 
+@functools.lru_cache(maxsize=24)
+def load_picture(path):
+    reader = QImageReader(path); size = reader.size()
+    if size.width() > 1280: reader.setScaledSize(size.scaled(1280, 1280, Qt.KeepAspectRatio))
+    return QPixmap.fromImage(reader.read())
+
+class Preview(QWidget):
+    """Shows the whole picture, scaled from the original file, never cropped."""
+    def __init__(self, limit):
+        super().__init__(); self.limit, self.picture, self.ready = limit, QPixmap(), None; self.setMinimumWidth(200); self.setFixedHeight(min(limit, 260))
+
+    def show_path(self, path):
+        self.picture = load_picture(str(path)) if path else QPixmap(); self.ready = None; self.fit(); self.update()
+
+    def fit(self):  # box height follows the picture's own shape
+        ratio = self.picture.height() / self.picture.width() if not self.picture.isNull() else 9 / 16
+        height = max(120, min(self.limit, round(self.width() * ratio)))
+        if height != self.height(): self.setFixedHeight(height)
+
+    def resizeEvent(self, event):
+        self.fit(); super().resizeEvent(event)
+
+    def paintEvent(self, event):
+        paint = QPainter(self)
+        if self.picture.isNull(): paint.setPen(Qt.gray); paint.drawText(self.rect(), Qt.AlignCenter, "No preview"); return
+        sharp = self.devicePixelRatioF(); size = self.picture.size().scaled(self.size() * sharp, Qt.KeepAspectRatio)
+        if self.ready is None or self.ready.size() != size:
+            self.ready = self.picture.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation); self.ready.setDevicePixelRatio(sharp)
+        paint.drawPixmap(round((self.width() - size.width() / sharp) / 2), round((self.height() - size.height() / sharp) / 2), self.ready)
+
 class KeyButton(QPushButton):
     def __init__(self, path, section, key, default):
         super().__init__(); self.path, self.slot, self.waiting = path, (section, key), False
@@ -222,17 +259,24 @@ class ACContentManager(QMainWindow):
         super().__init__()
         self.setWindowTitle(APP_NAME); self.resize(1280, 640)
         self.saved = Path.home() / ".ac_manager.json"
-        try: self.ac_root = json.loads(self.saved.read_text())["root"]
-        except Exception: self.ac_root = ""
+        try: kept = json.loads(self.saved.read_text())
+        except Exception: kept = {}
+        self.ac_root = kept.get("root", "")
         self.resize(1280, 900); self.car = self.track = self.skin = self.layout = self.weather = ""; self.mode, self.hour, self.opponents = "Practice", 13.0, 5
+        self.grip, self.air, self.road, self.spawn = 100, 26, 32, ""
+        for key in ("car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn"):
+            if key in kept: setattr(self, key, kept[key])
+        self.skins, self.track_layouts = dict(kept.get("skins", {})), dict(kept.get("track_layouts", {}))
+        if self.car and self.skin: self.skins.setdefault(self.car, self.skin)
+        if self.track and self.layout: self.track_layouts.setdefault(self.track, self.layout)
         body = QWidget(); self.setCentralWidget(body); row = QHBoxLayout(body); row.setContentsMargins(0,0,0,0)
         side = QFrame(); side.setObjectName("side"); side.setFixedWidth(230); row.addWidget(side); nav = QVBoxLayout(side)
-        logo = QLabel("<div align='center'><span style='font-size:44px'><b><i>AC<span style='color:#e0102a'>//</span></i></b></span><br><b>CONTENT MANAGER</b></div>"); nav.addWidget(logo); nav.addSpacing(18)
+        logo = QLabel("<div align='center'><span style='font-size:44px'><b><i>AC<span style='color:#c62f25'>//</span></i></b></span><br><b>CONTENT MANAGER</b></div>"); nav.addWidget(logo); nav.addSpacing(18)
         right = QVBoxLayout(); right.setContentsMargins(22,16,22,16); row.addLayout(right, 1)
         top = QHBoxLayout(); right.addLayout(top); titles = QVBoxLayout(); top.addLayout(titles, 1)
         self.title, self.subtitle = QLabel(), QLabel(); self.title.setStyleSheet("font-size:32px;font-weight:bold"); self.subtitle.setStyleSheet("color:#a9a9b5")
         titles.addWidget(self.title); titles.addWidget(self.subtitle)
-        for text, job in (("Set Game Folder", self.choose_folder), ("Fix", lambda: self.show_page("Fix")), ("Import Mods", self.do_import)):
+        for text, job in (("Set Game Folder", self.choose_folder), ("Fix", lambda: self.show_page("Fix")), ("Import Mods", self.do_import), ("Exit", self.close)):
             b = QPushButton(text); b.clicked.connect(lambda _=False, j=job: self.guard(j)); top.addWidget(b, 0, Qt.AlignTop)
         self.stack = QStackedWidget(); right.addWidget(self.stack)
         menu = ["Home", "Contents", "Controls", "Assists", "Graphics", "Audio", "Apps", "CSP", "CSP Settings"]
@@ -243,6 +287,34 @@ class ACContentManager(QMainWindow):
                 b = QPushButton(name); b.setObjectName("nav"); b.setCheckable(True); b.setAutoExclusive(True)
                 b.clicked.connect(lambda _=False, n=name: self.guard(lambda: self.show_page(n))); nav.addWidget(b); self.buttons[name] = b
         nav.addStretch(); self.show_page("Home")
+
+    def save_state(self):
+        keys = ("car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn", "skins", "track_layouts")
+        data = {key: getattr(self, key) for key in keys}
+        data["root"] = self.ac_root
+        try:  # write a temp file first, so a killed app cannot leave a half-written save
+            temp = self.saved.with_name(self.saved.name + ".tmp")
+            temp.write_text(json.dumps(data)); temp.replace(self.saved)
+        except OSError: pass
+
+    def choose(self, key, value):
+        setattr(self, key, value); self.save_state()
+
+    def remember(self, kind, name, variant):
+        if name and variant: (self.skins if kind == "cars" else self.track_layouts)[name] = variant
+
+    def remembered(self, kind, name):
+        return (self.skins if kind == "cars" else self.track_layouts).get(name, "")
+
+    def closeEvent(self, event):
+        self.save_state(); super().closeEvent(event)
+
+    def pick_files(self, title, kinds):
+        dialog = QFileDialog(self, title); dialog.setOption(QFileDialog.DontUseNativeDialog, True)
+        dialog.setFileMode(QFileDialog.ExistingFiles); dialog.setNameFilters([kinds, "All files (*)"])
+        drives = [f"{d}:/" for d in "CDEFGZ" if os.path.isdir(f"{d}:/")]
+        dialog.setSidebarUrls([QUrl.fromLocalFile(x) for x in [str(Path.home())] + drives]); dialog.resize(900, 600)
+        return dialog.selectedFiles() if dialog.exec() else []
 
     def guard(self, job):  # show errors instead of crashing
         try: return job()
@@ -296,7 +368,7 @@ class ACContentManager(QMainWindow):
         picked = QFileDialog.getExistingDirectory(self, "Folder that contains acs.exe")
         if not picked: return
         if not (Path(picked) / "acs.exe").is_file(): raise RuntimeError("acs.exe is not in that folder.")
-        self.ac_root = picked; self.saved.write_text(json.dumps({"root": picked})); self.car = self.track = ""
+        self.ac_root = picked; self.save_state()
         self.show_page("Fix")  # nothing is installed until you tap it
 
     def button(self, box, text, job, red=False):
@@ -355,36 +427,52 @@ class ACContentManager(QMainWindow):
         grid.addWidget(QLabel(label), row, 0); grid.addWidget(combo, row, 1)
 
     def page_home(self, box):
-        row = QHBoxLayout(); box.addLayout(row)
-        modes = card(row, "Select Session Mode", 3); line = QHBoxLayout(); modes.addLayout(line); group = QButtonGroup(modes)
+        modes = card(box, "Select Session Mode"); line = QHBoxLayout(); modes.addLayout(line); group = QButtonGroup(modes)
         for name in ("Practice", "Hot Lap", "Race", "Drift", "Drag"):
             b = QPushButton(name); b.setObjectName("mode"); b.setCheckable(True); b.setChecked(name == self.mode); group.addButton(b); line.addWidget(b)
-            b.clicked.connect(lambda _=False, n=name: setattr(self, "mode", n))
+            b.clicked.connect(lambda _=False, n=name: self.choose("mode", n))
         foes = QSpinBox(); foes.setRange(1, 23); foes.setValue(self.opponents); foes.setPrefix("Race opponents: ")
-        foes.valueChanged.connect(lambda v: setattr(self, "opponents", v)); modes.addWidget(foes)
-        sky = card(row, "Time and Weather", 2)
+        foes.valueChanged.connect(lambda v: self.choose("opponents", v)); modes.addWidget(foes)
+        foes.setVisible(self.mode == "Race")
+        group.buttonClicked.connect(lambda b: foes.setVisible(b.text() == "Race"))
+        sky = card(box, "Time and Weather")
         low, high = (0.0, 23.5) if self.csp_installed_now() else (8.0, 18.0)
-        self.hour = min(max(self.hour, low), high)
-        clock = QLabel(); slider = QSlider(Qt.Horizontal); slider.setRange(int(low * 2), int(high * 2)); slider.setValue(int(self.hour * 2))
-        def tick(v):
-            self.hour = v / 2; clock.setText(f"Time: {v // 2:02d}:{(v % 2) * 30:02d}")
-        slider.valueChanged.connect(tick); tick(slider.value()); sky.addWidget(clock); sky.addWidget(slider)
+        clock = QLabel(); slider = QSlider(Qt.Horizontal); slider.setRange(int(low * 2), int(high * 2)); slider.setValue(int(min(max(self.hour, low), high) * 2))
+        def show_time(v): clock.setText(f"Time: {v // 2:02d}:{(v % 2) * 30:02d}")
+        def tick(v): show_time(v); self.choose("hour", v / 2)
+        slider.valueChanged.connect(tick); show_time(slider.value()); sky.addWidget(clock); sky.addWidget(slider)
         weather = QComboBox(); weather.addItems(folders(self.game() / "content/weather"))
         if self.weather: weather.setCurrentText(self.weather)
-        self.weather = weather.currentText(); weather.currentTextChanged.connect(lambda t: setattr(self, "weather", t)); sky.addWidget(weather)
+        else: self.weather = weather.currentText()
+        weather.currentTextChanged.connect(lambda t: self.choose("weather", t)); sky.addWidget(weather)
+
+        for key, text, low, high, unit in (("grip", "Grip", 80, 100, " %"), ("air", "Air temperature", 0, 36, " \u00b0C"), ("road", "Track temperature", 0, 60, " \u00b0C")):
+            label, bar = QLabel(), QSlider(Qt.Horizontal); bar.setRange(low, high); bar.setValue(getattr(self, key))
+            def show(v, label=label, text=text, unit=unit): label.setText(f"{text}: {v}{unit}")
+            def move(v, key=key, show=show): show(v); self.choose(key, v)
+            bar.valueChanged.connect(move); show(bar.value()); sky.addWidget(label); sky.addWidget(bar)
+        modes.addWidget(QLabel("Spawn point"))
+        line, spawns, points = QHBoxLayout(), QButtonGroup(sky), {}; line.setSpacing(8); modes.addLayout(line)
+        for text, value in (("Pit", "PIT"), ("Hotlap start", "HOTLAP_START"), ("Start line", "START")):
+            b = points[value] = QPushButton(text); b.setObjectName("mode"); b.setCheckable(True); spawns.addButton(b); line.addWidget(b, 1)
+            b.clicked.connect(lambda _=False, v=value: self.choose("spawn", v))
+        def mark(mode): points.get(self.spawn or {"Hot Lap": "HOTLAP_START", "Race": "START", "Drag": "START"}.get(mode, "PIT"), points["PIT"]).setChecked(True)
+        group.buttonClicked.connect(lambda b: mark(b.text())); mark(self.mode)
+        sky.setSpacing(8); modes.setSpacing(8)
 
         row = QHBoxLayout(); box.addLayout(row)
         for kind, title, attr, sub in (("cars", "Select Car", "car", "skin"), ("tracks", "Select Track", "track", "layout")):
-            panel = card(row, title, 1); shot = QLabel(); shot.setAlignment(Qt.AlignCenter); shot.setFixedHeight(260); shot.setMinimumWidth(300); panel.addWidget(shot)
+            panel = card(row, title, 1); shot = Preview(max(260, QApplication.primaryScreen().availableSize().height() - 420)); panel.addWidget(shot)
             main, extra = QComboBox(), QComboBox(); panel.addWidget(main); panel.addWidget(extra)
             main.addItems(folders(self.game() / "content" / kind))
             if getattr(self, attr): main.setCurrentText(getattr(self, attr))
             def draw(_=None, kind=kind, attr=attr, sub=sub, main=main, extra=extra, shot=shot):
-                setattr(self, sub, extra.currentText()); path = self.preview(kind, main.currentText(), extra.currentText())
-                if path: shot.setPixmap(QPixmap(str(path)).scaled(470, 260, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                else: shot.setText("No preview found")
+                if main.currentText():
+                    setattr(self, sub, extra.currentText()); self.remember(kind, main.currentText(), extra.currentText())
+                shot.show_path(self.preview(kind, main.currentText(), extra.currentText())); self.save_state()
             def fill(_=None, kind=kind, attr=attr, sub=sub, main=main, extra=extra, draw=draw):
-                name = main.currentText(); setattr(self, attr, name); keep = getattr(self, sub)
+                name = main.currentText(); keep = self.remembered(kind, name)
+                if name: setattr(self, attr, name)
                 extra.blockSignals(True); extra.clear()
                 extra.addItems(folders(self.game() / "content/cars" / name / "skins") if kind == "cars" and name else self.layouts(name) if kind == "tracks" else [])
                 if keep: extra.setCurrentText(keep)
@@ -393,21 +481,23 @@ class ACContentManager(QMainWindow):
 
         row = QHBoxLayout(); box.addLayout(row)
         go = QPushButton("\u25b6  Launch Assetto Corsa"); go.setObjectName("launch"); go.clicked.connect(lambda _=False: self.guard(self.launch)); row.addWidget(go, 2)
+        view = QPushButton("Showroom"); view.setObjectName("launch"); view.clicked.connect(lambda _=False: self.guard(self.showroom)); row.addWidget(view, 1)
 
     def page_contents(self, box):
         row = QHBoxLayout(); box.addLayout(row)
         for kind, attr, sub, title, second in (("cars", "car", "skin", "Cars", "Livery"), ("tracks", "track", "layout", "Tracks", "Layout")):
-            panel = card(row, title, 1); shot = QLabel(); shot.setAlignment(Qt.AlignCenter); shot.setFixedHeight(230); panel.addWidget(shot)
-            names = QListWidget(); names.setMinimumHeight(220); panel.addWidget(names); panel.addWidget(QLabel(second))
-            variants = QListWidget(); variants.setFixedHeight(150); panel.addWidget(variants)
+            panel = card(row, title, 1); shot = Preview(230); panel.addWidget(shot)
+            lists = QHBoxLayout(); panel.addLayout(lists)
+            left, right = QVBoxLayout(), QVBoxLayout(); lists.addLayout(left, 3); lists.addLayout(right, 2)
+            names = QListWidget(); names.setMinimumHeight(240); left.addWidget(QLabel(title[:-1])); left.addWidget(names)
+            variants = QListWidget(); variants.setMinimumHeight(240); right.addWidget(QLabel(second)); right.addWidget(variants)
             def draw(_=None, kind=kind, attr=attr, sub=sub, shot=shot):
                 path = self.preview(kind, getattr(self, attr), getattr(self, sub))
-                if path: shot.setPixmap(QPixmap(str(path)).scaled(460, 230, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-                else: shot.setText("No preview found")
-            def pick_variant(name, sub=sub, draw=draw):
-                setattr(self, sub, name); draw()
+                shot.show_path(path); self.save_state()
+            def pick_variant(name, kind=kind, attr=attr, sub=sub, draw=draw):
+                setattr(self, sub, name); self.remember(kind, getattr(self, attr), name); draw()
             def pick(name, kind=kind, attr=attr, sub=sub, variants=variants, draw=draw):
-                setattr(self, attr, name); keep = getattr(self, sub)
+                setattr(self, attr, name); keep = self.remembered(kind, name)
                 options = folders(self.game() / "content/cars" / name / "skins") if kind == "cars" else self.layouts(name)
                 variants.blockSignals(True); variants.clear(); variants.addItems(options)
                 setattr(self, sub, keep if keep in options else options[0] if options else "")
@@ -419,25 +509,33 @@ class ACContentManager(QMainWindow):
             else: draw()
 
     def page_fix(self, box):
-        ready = bool(self.ac_root)
-        def say(job): QMessageBox.information(self, APP_NAME, job()); self.show_page("Fix")
-        system = card(box, "Your system"); system.addWidget(QLabel(self.runtime_info()))
-        check = card(box, "Game file check")
-        for label, ok in self.file_check():
-            line = QLabel(("\u2714  " if ok else "\u2716  Missing: ") + label); line.setStyleSheet("color:#35d07f" if ok else "color:#ff5a6e"); check.addWidget(line)
-        def fix_controls():
-            QMessageBox.information(self, APP_NAME, repair_controls(self.game())); self.show_page("Fix")
-        self.button(check, "Fix controls.ini", fix_controls, True)
-        self.button(check, "Check again", lambda: self.show_page("Fix"))
+        ready = (self.game() / "acs.exe").is_file()
+        def say(job):
+            self.guard(lambda: QMessageBox.information(self, APP_NAME, job())); self.show_page("Fix")
+        self.proton_card(box)
         row = QHBoxLayout(); box.addLayout(row)
-        proton = card(row, "Proton fix", 1); proton.addWidget(QLabel("Installed" if ready and self._fix_is_installed() else "Not installed"))
-        self.button(proton, "Install Proton fix", lambda: say(self.install_compatibility_fix))
-        self.button(proton, "Undo Proton fix", lambda: say(self.undo_compatibility_fix))
-        font = card(row, "Font fix", 1)
-        have = ready and all((self.game() / f).is_file() for f in self.FIX_FONT_FILES)
-        font.addWidget(QLabel("Installed" if have else "Not installed"))
-        self.button(font, "Install font fix", lambda: say(self.install_font_fix))
-        self.button(font, "Use my own font ZIP", self.font_zip)
+        def fix_card(title, done, about, actions):
+            panel = card(row, title, 1)
+            state = QLabel("\u2714  Ready" if done else "\u2716  Needs fixing")
+            state.setStyleSheet("font-weight:bold;color:" + ("#35d07f" if done else "#ff5a6e")); panel.addWidget(state)
+            text = QLabel(about); text.setWordWrap(True); text.setStyleSheet("color:#9aa0ab"); panel.addWidget(text)
+            panel.addStretch()
+            for index, (label, job) in enumerate(actions):
+                self.button(panel, label, job, index == 0).setMinimumHeight(48)
+        fix_card("Proton fix", ready and self._fix_is_installed(),
+                 "For newer Proton, when CSP says it failed to patch. Undo it before changing Proton.",
+                 [("Install", lambda: say(self.install_compatibility_fix)), ("Undo", lambda: say(self.undo_compatibility_fix))])
+        fix_card("Font fix", ready and all((self.game() / f).is_file() for f in self.FIX_FONT_FILES),
+                 "For the missing segoeui.ttf message.", [("Install", lambda: say(self.install_font_fix))])
+        fix_card("Controls fix", ready and controls_complete(cfg_dir() / "controls.ini"),
+                 "For the message that controls are not configured correctly.",
+                 [("Repair controls.ini", lambda: say(lambda: repair_controls(self.game())))])
+        check = card(box, "Game file check")
+        grid = QGridLayout(); check.addLayout(grid)
+        for index, (label, ok) in enumerate(self.file_check()):
+            line = QLabel(("\u2714  " if ok else "\u2716  Missing: ") + label)
+            line.setStyleSheet("color:#35d07f" if ok else "color:#ff5a6e"); grid.addWidget(line, index // 2, index % 2)
+        system = card(box, "Your system"); system.addWidget(QLabel(self.runtime_info()))
 
     def runtime_info(self):
         lines = []
@@ -473,16 +571,21 @@ class ACContentManager(QMainWindow):
         return found
 
     def launch(self):
+        self.save_state()
         game, car, track, mode = self.game(), self.car, self.track, self.mode
         if not (game / "acs.exe").is_file() or not car or not track: raise RuntimeError("Set the game folder, then pick a car and track.")
         cars = 1 + (self.opponents if mode == "Race" else 1 if mode == "Drag" else 0)
         kind = {"Practice": 1, "Race": 3, "Hot Lap": 4, "Drift": 6, "Drag": 7}[mode]
-        spawn = {"Hot Lap": "HOTLAP_START", "Race": "START", "Drag": "START"}.get(mode, "PIT")
+        spawn = self.spawn or {"Hot Lap": "HOTLAP_START", "Race": "START", "Drag": "START"}.get(mode, "PIT")
+        hour = self.hour if self.csp_installed_now() else min(max(self.hour, 8.0), 18.0)
         values = {("RACE", "MODEL"): car, ("RACE", "SKIN"): self.skin, ("RACE", "TRACK"): track, ("RACE", "CONFIG_TRACK"): self.layout,
             ("RACE", "CARS"): cars, ("RACE", "RACE_LAPS"): 5, ("CAR_0", "MODEL"): "-", ("CAR_0", "SKIN"): self.skin,
             ("SESSION_0", "NAME"): mode, ("SESSION_0", "TYPE"): kind, ("SESSION_0", "SPAWN_SET"): spawn,
             ("SESSION_0", "DURATION_MINUTES"): 0 if mode == "Race" else 60, ("SESSION_0", "LAPS"): 5 if mode == "Race" else 0,
-            ("LIGHTING", "SUN_ANGLE"): (self.hour - 13) * 16}
+            ("LIGHTING", "SUN_ANGLE"): (hour - 13) * 16,
+            ("TEMPERATURE", "AMBIENT"): self.air, ("TEMPERATURE", "ROAD"): self.road,
+            ("DYNAMIC_TRACK", "SESSION_START"): self.grip, ("DYNAMIC_TRACK", "RANDOMNESS"): 0,
+            ("DYNAMIC_TRACK", "SESSION_TRANSFER"): 100, ("DYNAMIC_TRACK", "LAP_GAIN"): 132}
         for n in range(1, cars):
             for key, value in (("MODEL", car), ("SKIN", self.skin), ("AI_LEVEL", 90), ("DRIVER_NAME", f"AI {n}")): values[(f"CAR_{n}", key)] = value
         if self.weather: values[("WEATHER", "NAME")] = self.weather
@@ -496,6 +599,28 @@ class ACContentManager(QMainWindow):
             me = str(Path(sys.executable).resolve())
             subprocess.Popen([me, "--session-watcher", "--pid", str(process.pid), "--manager", me], creationflags=0x08000208, close_fds=True)
             QApplication.quit()
+
+    def showroom(self):
+        """Open the selected car and livery in the game's own showroom."""
+        self.save_state()
+        game, exe = self.game(), self.game() / "acShowroom.exe"
+        if not exe.is_file(): raise RuntimeError("acShowroom.exe is not in the game folder.")
+        if not self.car: raise RuntimeError("Pick a car first.")
+        rooms = folders(game / "content/showroom")
+        if not rooms: raise RuntimeError("No showrooms were found in content/showroom.")
+        room = "showroom" if "showroom" in rooms else rooms[0]
+        set_ini(cfg_dir() / "showroom_start.ini", {("SHOWROOM", "CAR"): self.car, ("SHOWROOM", "SKIN"): self.skin, ("SHOWROOM", "TRACK"): room})
+        if not (game / "steam_appid.txt").exists(): (game / "steam_appid.txt").write_text("244210")
+        process, started = subprocess.Popen([str(exe)], cwd=str(game)), time.monotonic()
+        self.showMinimized()  # the full screen manager can cover the showroom
+        timer = QTimer(self)
+        def watch():
+            code = process.poll()
+            if code is None: return
+            timer.stop(); timer.deleteLater(); self.showFullScreen()
+            if time.monotonic() - started < 20:
+                QMessageBox.warning(self, APP_NAME, f"The showroom closed right away (exit code {code}).")
+        timer.timeout.connect(watch); timer.start(500)
 
     def page_apps(self, box):
         apps, ini = self.game() / "apps", cfg_dir() / "python.ini"
@@ -593,22 +718,22 @@ class ACContentManager(QMainWindow):
         def current(name, sec, key, default):
             return self.pending.get(name, {}).get((sec, key), read_ini(mine / name).get(sec, key, fallback=default)) or ""
         split = QHBoxLayout(); card(outer).addLayout(split)
-        modules = QListWidget(); modules.setFixedWidth(390); modules.setSpacing(3); modules.setWordWrap(True); QScroller.grabGesture(modules.viewport(), QScroller.TouchGesture)
+        modules = QListWidget(); modules.setFixedWidth(390); modules.setSpacing(3); modules.setWordWrap(False); QScroller.grabGesture(modules.viewport(), QScroller.TouchGesture)
         left = QVBoxLayout(); split.addLayout(left); search = QLineEdit(); search.setPlaceholderText("Search settings..."); search.setFixedWidth(390)
         left.addWidget(search); left.addWidget(modules); left.addStretch(); split.setAlignment(left, Qt.AlignTop)
         search.textChanged.connect(lambda t: [modules.item(i).setHidden(t.strip().lower() not in modules.item(i).data(Qt.UserRole + 1)) for i in range(modules.count())])
         detail = QWidget(); detail.setObjectName("in"); QVBoxLayout(detail).setContentsMargins(0,0,0,0); split.addWidget(detail, 1, Qt.AlignTop)
+        ticks = {}
         for name in names:
-            item = QListWidgetItem(name[:-4].replace("_", " ").upper()); item.setData(Qt.UserRole, name); item.setToolTip(name)
+            item = QListWidgetItem(); item.setData(Qt.UserRole, name); item.setToolTip(name)
             default, words = csp_info(base / name)
-            item.setData(Qt.UserRole + 1, words)
-            if default is None:  # no off switch in the file: shown ticked and greyed out
-                item.setCheckState(Qt.Checked); item.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
-                item.setForeground(QColor("#a9a9b5"))
-            else:
-                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-                item.setCheckState(Qt.Checked if current(name, "BASIC", "ENABLED", default) == "1" else Qt.Unchecked)
-            modules.addItem(item)
+            item.setData(Qt.UserRole + 1, words); item.setSizeHint(QSize(0, 52)); modules.addItem(item)
+            line = QWidget(); line.setObjectName("row"); across = QHBoxLayout(line); across.setContentsMargins(10, 4, 8, 4); across.setSpacing(16)
+            tick = QCheckBox(); tick.setFixedWidth(30); tick.setEnabled(default is not None)
+            tick.setChecked(default is None or current(name, "BASIC", "ENABLED", default) == "1")
+            tick.toggled.connect(lambda on, n=name: keep(n, "BASIC", "ENABLED", "1" if on else "0"))
+            title = QLabel(name[:-4].replace("_", " ").upper()); title.setAttribute(Qt.WA_TransparentForMouseEvents)
+            across.addWidget(tick); across.addWidget(title, 1); modules.setItemWidget(item, line); ticks[name] = tick
         modules.setFixedHeight(520)
 
         def note(form, text):
@@ -637,8 +762,7 @@ class ACContentManager(QMainWindow):
                         w = QCheckBox("Enabled"); w.setChecked(value == "1")
                         def flip(on, n=name):
                             keep(n, "BASIC", "ENABLED", "1" if on else "0")
-                            for row in range(modules.count()):
-                                if modules.item(row).data(Qt.UserRole) == n: modules.item(row).setCheckState(Qt.Checked if on else Qt.Unchecked)
+                            ticks[n].setChecked(on)
                         w.toggled.connect(flip); form.addRow(w); continue
                     if value in ("0", "1") and "from " not in notes.get((sec, key), "").lower():
                         w = QCheckBox(); w.setChecked(value == "1"); w.toggled.connect(lambda on, a=sec, b=key: keep(name, a, b, "1" if on else "0"))
@@ -649,26 +773,26 @@ class ACContentManager(QMainWindow):
             area = self.stack.currentWidget()
             if isinstance(area, QScrollArea): area.verticalScrollBar().setValue(0)
 
-        modules.itemChanged.connect(lambda it: keep(it.data(Qt.UserRole), "BASIC", "ENABLED", "1" if it.checkState() == Qt.Checked else "0"))
         modules.currentItemChanged.connect(lambda it, _: show(it.data(Qt.UserRole)) if it else None)
         start = files.currentText()
         if names: modules.setCurrentRow(names.index(start) if start in names else 0)
 
     def import_csp_settings(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "CSP settings", "", "CSP settings (*.zip *.ini)")
+        paths = self.pick_files("CSP settings", "CSP settings (*.zip *.ini *.7z *.rar)")
         if not paths: return
         target = cfg_dir() / "extension"; target.mkdir(parents=True, exist_ok=True); count = 0
         def put(name, data):
-            dest = target / Path(name.replace("\\", "/")).name
+            name = Path(name.replace("\\", "/")).name
+            dest = target / name
             if dest.exists(): shutil.copy2(dest, str(dest) + ".bak")
             dest.write_bytes(data)
+            getattr(self, "pending", {}).pop(name, None)  # unsaved edits must not hide imported values
         for path in map(Path, paths):
-            if path.suffix.lower() == ".zip":
-                with zipfile.ZipFile(path) as package:
-                    for name in package.namelist():
-                        if name.lower().endswith(".ini"): put(name, package.read(name)); count += 1
-            elif path.suffix.lower() == ".ini": put(path.name, path.read_bytes()); count += 1
-        QMessageBox.information(self, APP_NAME, f"Imported {count} settings files."); self.show_page("CSP Settings")
+            if path.suffix.lower() == ".ini": put(path.name, path.read_bytes()); count += 1; continue
+            for name, file in self.unpacked(path):
+                if name.lower().endswith(".ini"): put(name, file.read_bytes()); count += 1
+        if not count: raise RuntimeError("No .ini files were found in what you picked.")
+        QMessageBox.information(self, APP_NAME, f"Imported {count} settings files to {target}"); self.show_page("CSP Settings")
 
     def tabs(self, box, names):
         widget = QTabWidget(); box.addWidget(widget); layouts = []
@@ -726,6 +850,41 @@ class ACContentManager(QMainWindow):
             grid.addWidget(bar, row, 1); grid.addWidget(w, row, 2); return
         grid.addWidget(w, row, 1, 1, 2)
 
+    def apply_gfx_preset(self, path):
+        data, count = read_ini(Path(path)), 0
+        known = {(x[0], x[1], x[2]) for x in ALL_GFX}
+        for name in data.sections():
+            file, section = name.split("|", 1) if "|" in name else (V, name)
+            for key, value in data.items(name):
+                if "|" not in name and (G, section, key) in known: file = G
+                if (file, section, key) in known and value is not None: self.gfx_set(file, section, key, value); count += 1
+        if not count: raise RuntimeError("No graphics settings were found in that file.")
+        return count
+
+    def import_ini(self, path):
+        """Ask what a loose .ini is (with a best guess) and put it where the game reads it."""
+        sections = {x.split("|")[-1] for x in read_ini(path).sections()}
+        kinds = ["CSP setting", "Post-processing filter", "Video / graphics preset", "Controls preset"]
+        if (self.game() / "extension/config" / path.name).is_file(): guess = 0
+        elif sections & {"TONEMAPPING", "YEBIS", "COLOR", "GLARE", "DOF"}: guess = 1
+        elif sections & {"VIDEO", "DX11"}: guess = 2
+        elif "CONTROLLERS" in sections: guess = 3
+        else: guess = 0
+        kind, ok = QInputDialog.getItem(self, "Import INI", f"What is {path.name}?", kinds, guess, False)
+        if not ok: return None
+        if kind == kinds[2]:
+            self.apply_gfx_preset(path); return f"{kind}: {path.name}"
+        if kind == kinds[3]:
+            if not controls_complete(path): raise RuntimeError("That is not a complete controls file.")
+            target = cfg_dir() / "controls.ini"
+        else:
+            target = (cfg_dir() / "extension" if kind == kinds[0] else self.game() / "system/cfg/ppfilters") / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists(): shutil.copy2(target, str(target) + ".bak")
+        shutil.copy2(path, target)
+        if kind == kinds[0]: getattr(self, "pending", {}).pop(path.name, None)
+        return f"{kind}: {path.name}"
+
     def page_graphics(self, box):
         presets = Path.home() / "ac_manager_presets"
         def snapshot(path):
@@ -736,12 +895,7 @@ class ACContentManager(QMainWindow):
                 out.set(name, spec[2], self.gfx_get(spec))
             with open(path, "w", encoding="utf-8") as f: out.write(f)
         def load(path):
-            data, count = read_ini(Path(path)), 0
-            known = {(x[0], x[1], x[2]) for x in ALL_GFX}
-            for name in data.sections():
-                file, section = name.split("|", 1) if "|" in name else (V, name)
-                for key, value in data.items(name):
-                    if (file, section, key) in known and value is not None: self.gfx_set(file, section, key, value); count += 1
+            count = self.apply_gfx_preset(path)
             QMessageBox.information(self, APP_NAME, f"Loaded {count} settings."); self.show_page("Graphics")
         def save_preset():
             name, ok = QInputDialog.getText(self, "Save preset", "Preset name")
@@ -794,58 +948,59 @@ class ACContentManager(QMainWindow):
 
     def import_ppfilter(self):
         if not (self.game() / "acs.exe").is_file(): raise RuntimeError("Set the game folder first.")
-        paths, _ = QFileDialog.getOpenFileNames(self, "Post-processing filter", "", "PP filters (*.zip *.ini)")
+        paths = self.pick_files("Post-processing filter", "PP filters (*.zip *.ini *.7z *.rar)")
         if not paths: return
         target = self.game() / "system/cfg/ppfilters"; target.mkdir(parents=True, exist_ok=True); count = 0
         for path in map(Path, paths):
             if path.suffix.lower() == ".ini": shutil.copy2(path, target / path.name); count += 1; continue
-            with zipfile.ZipFile(path) as package:
-                files = [n for n in package.namelist() if not n.endswith("/")]
-                inside = [n for n in files if "ppfilters/" in n.replace("\\", "/").lower()]
-                for name in inside or [n for n in files if n.lower().endswith(".ini")]:
-                    flat = name.replace("\\", "/")
-                    relative = flat[flat.lower().index("ppfilters/") + 10:] if inside else Path(flat).name
-                    dest = self._safe_member_path(target, relative); dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(package.read(name)); count += 1
-        QMessageBox.information(self, APP_NAME, f"Imported {count} filter files."); self.show_page("Graphics")
+            files = {n: f.read_bytes() for n, f in self.unpacked(path)}
+            inside = [n for n in files if "ppfilters/" in n.lower()]
+            for name in inside or [n for n in files if n.lower().endswith(".ini")]:
+                relative = name[name.lower().index("ppfilters/") + 10:] if inside else Path(name).name
+                dest = self._safe_member_path(target, relative); dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(files[name]); count += 1
+        if not count: raise RuntimeError("No filter .ini files were found in what you picked.")
+        QMessageBox.information(self, APP_NAME, f"Imported {count} filter files to {target}"); self.show_page("Graphics")
 
     def page_controls(self, box):
-        bindings, steering = self.tabs(box, ["Key Bindings", "Steering"])
-        top = QGridLayout(); bindings.addLayout(top)
-        self.quick(top, 0, "Input device", "controls.ini", "HEADER", "INPUT_METHOD", [("Keyboard", "KEYBOARD"), ("Gamepad", "X360"), ("Wheel", "WHEEL")], "KEYBOARD")
-        bindings.addWidget(QLabel("Tap a box, then press a key. Esc cancels."))
-        keys = QGridLayout(); bindings.addLayout(keys)
-        arrows = [("Accelerate", "KEYBOARD", "GAS", "0x26"), ("Brake", "KEYBOARD", "BRAKE", "0x28"), ("Steer left", "KEYBOARD", "LEFT", "0x25"), ("Steer right", "KEYBOARD", "RIGHT", "0x27")]
-        extra = (("Gear up", "GEARUP"), ("Gear down", "GEARDN"), ("Handbrake", "HANDBRAKE"), ("Headlights", "ACTION_HEADLIGHTS"), ("Flash headlights", "ACTION_HEADLIGHTS_FLASH"),
-            ("Horn", "ACTION_HORN"), ("Change camera", "ACTION_CHANGE_CAMERA"), ("Look left", "GLANCELEFT"), ("Look right", "GLANCERIGHT"), ("Look back", "GLANCEBACK"), ("Starter", "STARTER"),
-            ("DRS", "DRS"), ("KERS / push to pass", "KERS"), ("ABS up", "ABSUP"), ("ABS down", "ABSDN"), ("Traction control up", "TCUP"), ("Traction control down", "TCDN"),
-            ("Turbo up", "TURBOUP"), ("Turbo down", "TURBODN"), ("Engine brake up", "ENGINE_BRAKE_UP"), ("Engine brake down", "ENGINE_BRAKE_DN"), ("Brake bias forward", "BALANCEUP"),
-            ("Brake bias back", "BALANCEDN"), ("MGU-K delivery up", "MGUK_DELIVERY_UP"), ("MGU-K delivery down", "MGUK_DELIVERY_DN"), ("MGU-K recovery up", "MGUK_RECOVERY_UP"),
-            ("MGU-K recovery down", "MGUK_RECOVERY_DN"), ("MGU-H mode", "MGUH_MODE"))
-        binds = arrows + [(label, section, "KEY", "-1") for label, section in extra]
-        for i, (label, sec, key, default) in enumerate(binds):
-            keys.addWidget(QLabel(label), i // 2, (i % 2) * 2); keys.addWidget(KeyButton(cfg_dir() / "controls.ini", sec, key, default), i // 2, (i % 2) * 2 + 1)
-        self.settings_rows(steering, PAGES["Controls"])
-
-    def delete_csp(self):
-        ask = QMessageBox.question(self, APP_NAME, "Delete CSP? This removes dwrite.dll and the whole extension folder, including CSP settings stored there.")
-        if ask != QMessageBox.Yes: return
-        (self.game() / "dwrite.dll").unlink(missing_ok=True)
-        if (self.game() / "extension").is_dir(): shutil.rmtree(self.game() / "extension")
-        self.show_page("CSP")
-
-    def install_font_fix(self):
-        if not (self.game() / "acs.exe").is_file(): raise RuntimeError("Set the game folder first.")
-        root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "fix_package/fonts/system"
-        added = 0
-        for relative in self.FIX_FONT_FILES:
-            target, source = self.game() / relative, root / Path(relative).name
-            if not source.is_file(): raise RuntimeError(f"Bundled font is missing: {source.name}")
-            if target.is_file():
-                if target.read_bytes() == source.read_bytes(): continue
-                if not Path(str(target) + ".bak").exists(): shutil.copy2(target, str(target) + ".bak")
-            target.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(source, target); added += 1
-        return f"{added} installed, {len(self.FIX_FONT_FILES) - added} already there."
+        top = QGridLayout(); card(box, "Input device").addLayout(top)
+        self.quick(top, 0, "Using", "controls.ini", "HEADER", "INPUT_METHOD", [("Keyboard", "KEYBOARD"), ("Gamepad", "X360"), ("Wheel", "WHEEL")], "KEYBOARD")
+        picker = top.itemAtPosition(0, 1).widget()
+        picker.currentIndexChanged.connect(lambda _: QTimer.singleShot(0, lambda: self.show_page("Controls")))
+        device = picker.currentData()
+        bindings, feel = self.tabs(box, ["Key Bindings", "Sensitivity"])
+        columns = QHBoxLayout(); columns.setSpacing(28); bindings.addWidget(QLabel("Tap a box, then press a key. Esc cancels.")); bindings.addLayout(columns)
+        key = lambda label, section, name="KEY", default="-1": (label, section, name, default)
+        groups = (
+            (("Driving", [key("Accelerate", "KEYBOARD", "GAS", "0x26"), key("Brake", "KEYBOARD", "BRAKE", "0x28"), key("Steer left", "KEYBOARD", "LEFT", "0x25"),
+                key("Steer right", "KEYBOARD", "RIGHT", "0x27"), key("Gear up", "GEARUP"), key("Gear down", "GEARDN"), key("Handbrake", "HANDBRAKE"), key("Starter", "STARTER")]),
+             ("Lights and car", [key("Headlights", "ACTION_HEADLIGHTS"), key("Flash headlights", "ACTION_HEADLIGHTS_FLASH"), key("Horn", "ACTION_HORN"), key("DRS", "DRS"), key("KERS", "KERS")]),
+             ("View", [key("Change camera", "ACTION_CHANGE_CAMERA"), key("Look left", "GLANCELEFT"), key("Look right", "GLANCERIGHT"), key("Look back", "GLANCEBACK")])),
+            (("Electronics", [key(label, section) for label, section in (("ABS up", "ABSUP"), ("ABS down", "ABSDN"), ("Traction up", "TCUP"), ("Traction down", "TCDN"),
+                ("Turbo up", "TURBOUP"), ("Turbo down", "TURBODN"), ("Engine brake up", "ENGINE_BRAKE_UP"), ("Engine brake down", "ENGINE_BRAKE_DN"), ("Brake bias forward", "BALANCEUP"),
+                ("Brake bias back", "BALANCEDN"), ("MGU-K delivery up", "MGUK_DELIVERY_UP"), ("MGU-K delivery down", "MGUK_DELIVERY_DN"), ("MGU-K recovery up", "MGUK_RECOVERY_UP"),
+                ("MGU-K recovery down", "MGUK_RECOVERY_DN"), ("MGU-H mode", "MGUH_MODE"))]),),
+        )
+        for group in groups:
+            column = QVBoxLayout(); columns.addLayout(column, 1)
+            for title, binds in group:
+                head = QLabel(title); head.setStyleSheet("color:#c62f25;font-weight:bold;font-size:19px"); column.addWidget(head)
+                grid = QGridLayout(); grid.setVerticalSpacing(8); grid.setColumnStretch(0, 1); column.addLayout(grid)
+                for i, (label, section, name, default) in enumerate(binds):
+                    b = KeyButton(cfg_dir() / "controls.ini", section, name, default); b.setFixedWidth(190)
+                    grid.addWidget(QLabel(label), i, 0); grid.addWidget(b, i, 1)
+            column.addStretch()
+        sets = {
+            "KEYBOARD": ("KEYBOARD", [("STEERING_SPEED", "Steering speed", .1, 5.0, 1.75), ("STEERING_OPPOSITE_DIRECTION_SPEED", "Counter-steer speed", .1, 8.0, 2.5),
+                ("STEER_RESET_SPEED", "Return speed", .1, 5.0, 1.8), ("STEER_GAIN", "Speed sensitivity", 0.0, 1.0, .18), ("MINIMUM_STEERING", "Minimum steering", 0.0, 1.0, 0.0),
+                ("LOOKAHEAD_POINTS", "Look-ahead points", 0, 20, 6), ("MOUSE_SPEED", "Mouse speed", 0.0, 1.0, .1)]),
+            "X360": ("X360", [("STEER_GAMMA", "Steering gamma", 1.0, 4.0, 2.0), ("STEER_FILTER", "Steering filter", 0.0, .99, .7), ("SPEED_SENSITIVITY", "Speed sensitivity", 0.0, 1.0, .1),
+                ("STEER_DEADZONE", "Deadzone", 0.0, .5, 0.0), ("STEER_SPEED", "Steering speed", 0.0, 1.0, .2), ("RUMBLE_INTENSITY", "Rumble", 0.0, 1.0, .5)]),
+            "WHEEL": ("STEER", [("LOCK", "Steering lock (degrees)", 40, 1440, 900), ("SCALE", "Steering scale", .1, 2.0, 1.0), ("STEER_GAMMA", "Steering gamma", .5, 3.0, 1.0),
+                ("STEER_FILTER", "Steering filter", 0.0, .99, 0.0), ("SPEED_SENSITIVITY", "Speed sensitivity", 0.0, 1.0, 0.0), ("FF_GAIN", "Force feedback gain", 0.0, 2.0, 1.0), ("FILTER_FF", "Force feedback filter", 0.0, .99, 0.0)]),
+        }
+        section, rows = sets.get(device, sets["KEYBOARD"])
+        self.settings_rows(feel, [("controls.ini", section, *row) for row in rows])
 
     def font_zip(self):
         if not (self.game() / "acs.exe").is_file(): raise RuntimeError("Set the game folder first.")
@@ -868,19 +1023,47 @@ class ACContentManager(QMainWindow):
         pass
 
     def detect_proton_version(self):
-            """Return a Proton version only when the runtime exposes a recognizable value."""
-            candidates = [
-                os.environ.get("PROTON_VERSION", ""),
-                os.environ.get("STEAM_COMPAT_TOOL_NAME", ""),
-                os.environ.get("STEAM_COMPAT_TOOL_PATHS", ""),
-                os.environ.get("PROTON_PATH", ""),
-            ]
-            combined = " ".join(value for value in candidates if value)
-            match = re.search(r"proton[\s_-]*(\d+(?:\.\d+)+)", combined, re.IGNORECASE)
-            if not match:
-                return "Unable to detect", False
-            arm64ec = "arm64ec" in combined.lower() or os.environ.get("PROTON_ARM64EC", "").lower() in ("1", "true", "yes")
-            return match.group(1), arm64ec
+        """(version, is_arm64ec). Android containers rarely name Proton, so look through every setting."""
+        text = " ".join(os.environ.values()).lower()
+        match = re.search(r"((?:ge-)?proton)[\s_-]*(\d+(?:[.-]\d+)+)", text)
+        arm64ec = "arm64ec" in text
+        if not arm64ec and os.name == "nt":
+            try:
+                process, native = ctypes.c_ushort(), ctypes.c_ushort()
+                kernel = ctypes.windll.kernel32
+                kernel.GetCurrentProcess.restype = ctypes.c_void_p
+                kernel.IsWow64Process2.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+                if kernel.IsWow64Process2(kernel.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)):
+                    arm64ec = native.value == 0xAA64
+            except (AttributeError, OSError):
+                pass
+        if not match:
+            return "Unable to detect", arm64ec
+        name = "GE-Proton " if match.group(1).startswith("ge") else "Proton "
+        return name + match.group(2), arm64ec
+
+    def wine_version(self):
+        try:
+            get = ctypes.windll.ntdll.wine_get_version
+            get.restype = ctypes.c_char_p
+            return get().decode()
+        except (AttributeError, OSError):
+            return "Unable to detect"
+
+    def proton_card(self, box):
+        version, arm64ec = self.detect_proton_version()
+        panel = card(box, "Proton version")
+        head = QLabel(version + ("  (ARM64EC likely)" if arm64ec else ""))
+        head.setStyleSheet("font-size:22px;font-weight:bold"); panel.addWidget(head)
+        wine = self.wine_version()
+        if version.startswith(("Proton 9.", "Proton 9-")):
+            advice = "CSP usually works on Proton 9.0 ARM64EC, so you should not need the Proton fix."
+        elif version != "Unable to detect":
+            advice = "If CSP says it failed to patch Assetto Corsa, install the Proton fix below."
+        else:
+            advice = "Your container does not report its Proton version. Check it in the container settings."
+        text = QLabel(f"Wine version: {wine}\nProton is the layer that runs the Windows game on your phone. {advice}")
+        text.setWordWrap(True); text.setStyleSheet("color:#9aa0ab"); panel.addWidget(text)
 
     @staticmethod
     def _read_u16(data, offset):
@@ -1228,183 +1411,159 @@ class ACContentManager(QMainWindow):
                 raise ValueError(f"Unsafe archive path: {member_name}")
             return destination
 
-    def _extract_archive_safely(self, archive: Path, destination: Path):
-            suffix = archive.suffix.lower()
-            if suffix == ".zip":
-                with zipfile.ZipFile(archive) as zf:
-                    for info in zf.infolist():
-                        target = self._safe_member_path(destination, info.filename)
-                        if info.is_dir():
-                            target.mkdir(parents=True, exist_ok=True)
-                        else:
-                            target.parent.mkdir(parents=True, exist_ok=True)
-                            with zf.open(info) as source, target.open("wb") as output:
-                                shutil.copyfileobj(source, output)
-                return
-            if suffix == ".7z":
-                try:
-                    import py7zr
-                except ImportError as exc:
-                    raise RuntimeError("7z support needs py7zr. Install it with: pip install py7zr") from exc
-                with py7zr.SevenZipFile(archive, mode="r") as zf:
-                    for name in zf.getnames():
-                        self._safe_member_path(destination, name)
-                    zf.extractall(path=destination)
-                return
-            if suffix == ".rar":
-                try:
-                    import rarfile
-                except ImportError as exc:
-                    raise RuntimeError("RAR support needs rarfile and an available UnRAR/bsdtar backend.") from exc
-                with rarfile.RarFile(archive) as rf:
-                    for info in rf.infolist():
-                        self._safe_member_path(destination, info.filename)
-                    rf.extractall(path=destination)
-                return
-            raise RuntimeError("Choose a ZIP, 7Z, or RAR archive.")
+    def _extract_archive_safely(self, archive: Path, destination: Path, report=lambda percent: None):
+        kind = archive.suffix.lower()
+        here = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+        tool = next((p for p in (here / "7z.exe", Path(r"C:\Program Files\7-Zip\7z.exe")) if p.is_file()), None)
+        if kind == ".zip":
+            with zipfile.ZipFile(archive) as package:
+                members = [(i, self._safe_member_path(destination, i.filename)) for i in package.infolist()]
+                total, done = sum(i.file_size for i, _ in members) or 1, 0
+                for info, target in members:
+                    if info.is_dir(): target.mkdir(parents=True, exist_ok=True); continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with package.open(info) as source, open(target, "wb") as out:
+                        while chunk := source.read(1 << 20):
+                            out.write(chunk); done += len(chunk); report(done * 100 // total)
+        elif tool:  # 7z.exe handles RAR and 7z, and prints its own percentage
+            run = subprocess.Popen([str(tool), "x", "-y", "-p-", "-bso0", "-bse0", "-bsp1", f"-o{destination}", str(archive)],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   creationflags=0x08000000 if os.name == "nt" else 0)
+            while chunk := run.stdout.read1(4096):
+                found = re.findall(rb"(\d+)%", chunk)
+                if found: report(int(found[-1]))
+            if run.wait() != 0:
+                raise RuntimeError("Could not unpack it. The file may be damaged or password protected.")
+        elif kind == ".7z":
+            try: import py7zr
+            except ImportError: raise RuntimeError("7z files need 7z.exe in the app folder.")
+            with py7zr.SevenZipFile(archive) as package: package.extractall(destination)
+        else:
+            raise RuntimeError("RAR files need 7z.exe in the app folder.")
+        report(100)
+
+    def unpacked(self, archive):
+        """Yield (path inside the archive, file on disk) for a settings or filter archive."""
+        with tempfile.TemporaryDirectory() as folder:
+            self._extract_archive_safely(archive, Path(folder))
+            for f in sorted(Path(folder).rglob("*")):
+                name = f.relative_to(folder).as_posix()
+                if f.is_file() and "__MACOSX" not in name and not f.name.startswith("._"): yield name, f
 
     @staticmethod
     def _classify_mod_roots(staging: Path):
-            """Find likely mod roots from their contents, not from the archive filename."""
-            found = []
-            for folder, dirs, files in os.walk(staging):
-                current = Path(folder)
-                lower_files = {name.lower() for name in files}
-                rel_parts = [part.lower() for part in current.relative_to(staging).parts]
-                if "content" in rel_parts and "cars" in rel_parts:
-                    category = "Cars"
-                elif "content" in rel_parts and "tracks" in rel_parts:
-                    category = "Tracks"
-                elif "apps" in rel_parts and "lua" in rel_parts:
-                    category = "Lua Apps"
-                elif "apps" in rel_parts and "python" in rel_parts:
-                    category = "Python Apps"
-                elif ("ui_car.json" in lower_files or
-                      (any(name.endswith(".kn5") for name in lower_files) and
-                       ("data.acd" in lower_files or "sfx" in dirs or "ui" in dirs))):
-                    category = "Cars"
-                elif ("ui_track.json" in lower_files or
-                      ("models.ini" in lower_files and any(name.endswith(".kn5") for name in lower_files))):
-                    category = "Tracks"
-                elif any(name.endswith(".lua") for name in lower_files) and (
-                        "manifest.ini" in lower_files or "app.lua" in lower_files or "info.lua" in lower_files):
-                    category = "Lua Apps"
-                elif any(name.endswith(".py") for name in lower_files) and (
-                        "manifest.ini" in lower_files or "app.py" in lower_files):
-                    category = "Python Apps"
-                else:
-                    continue
-                # A UI metadata file lives one level below its car/track root.
-                candidate = current.parent if current.name.lower() == "ui" and category in ("Cars", "Tracks") else current
-                # Prefer a concrete mod folder, not the broad content/apps container.
-                if candidate != staging and candidate.name.lower() not in ("content", "cars", "tracks", "apps", "lua", "python"):
-                    found.append((category, candidate))
-            # De-duplicate nested detections, retaining the shallowest valid root per category.
-            result = []
-            for category, folder in sorted(found, key=lambda item: len(item[1].parts)):
-                if not any(cat == category and (folder == parent or parent in folder.parents) for cat, parent in result):
-                    result.append((category, folder))
-            return result
+        """Returns (category, folder, name) for each mod; name is None when the archive has no folder of its own."""
+        game_tops = {"content", "apps", "extension", "system"}
+        for base, dirs, _ in os.walk(staging):  # the archive already copies the game's folder layout
+            lower = {d.lower() for d in dirs}
+            if "content" in lower or ("apps" in lower and not any(f.lower().startswith("ui_") for f in os.listdir(base))):
+                if Path(base).name.lower() not in game_tops:
+                    inside_mod = any((Path(base) / n).exists() for n in ("ui", "data", "data.acd", "models.ini"))
+                    if not inside_mod:
+                        return [("Game files", Path(base), None)]
+        found = []
+        for base, dirs, files in os.walk(staging):
+            here = Path(base)
+            names = {f.lower() for f in files}
+            subs = {d.lower() for d in dirs}
+            category = None
+            if (here / "ui" / "ui_car.json").is_file() or "data.acd" in names:
+                category = "Cars"
+            elif (here / "ui" / "ui_track.json").is_file() or any((here / "ui").glob("*/ui_track.json")) \
+                    or "models.ini" in names or any(n.startswith("models_") and n.endswith(".ini") for n in names) \
+                    or (here / "data" / "surfaces.ini").is_file():
+                category = "Tracks"
+            elif here.name.lower() + ".py" in names:
+                category = "Python Apps"
+            elif here.name.lower() + ".lua" in names or ("manifest.ini" in names and any(n.endswith(".lua") for n in names)):
+                category = "Lua Apps"
+            if category:
+                found.append((category, here, None if here == staging else here.name))
+                dirs[:] = []  # everything below belongs to this mod
+        if not found:
+            for base, dirs, _ in os.walk(staging):
+                if {d.lower() for d in dirs} & {"extension", "system"}:
+                    return [("Game files", Path(base), None)]
+        return found
 
-    def _install_mod_folder(self, category, source_folder):
-            if category == "Cars":
-                destination = Path(self.ac_root) / "content" / "cars"
-            elif category == "Tracks":
-                destination = Path(self.ac_root) / "content" / "tracks"
-            elif category == "Lua Apps":
-                destination = Path(self.ac_root) / "apps" / "lua"
-            else:
-                destination = Path(self.ac_root) / "apps" / "python"
-            destination.mkdir(parents=True, exist_ok=True)
-            target = destination / source_folder.name
-            if target.exists():
-                answer = QMessageBox.question(
-                    self, "Replace existing mod?",
-                    f"{target.name} already exists in {destination}.\nReplace its files?",
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No
-                )
-                if answer != QMessageBox.Yes:
-                    return False
-            # Copy to a sibling staging directory first, then merge only after validation.
-            temp_target = destination / (source_folder.name + ".import_tmp")
-            if temp_target.exists():
-                shutil.rmtree(temp_target)
-            shutil.copytree(source_folder, temp_target)
-            backup_target = destination / (source_folder.name + ".import_backup")
-            if backup_target.exists():
-                shutil.rmtree(backup_target)
-            moved_old = False
-            try:
-                if target.exists():
-                    target.rename(backup_target)
-                    moved_old = True
-                temp_target.rename(target)
-                if moved_old:
-                    shutil.rmtree(backup_target, ignore_errors=True)
-                return True
-            except Exception:
-                if target.exists():
-                    shutil.rmtree(target, ignore_errors=True)
-                if moved_old and backup_target.exists():
-                    backup_target.rename(target)
-                raise
+    def _install_mod_folder(self, category, source_folder, name):
+        root = Path(self.ac_root)
+        if category == "Game files":
+            for item in list(source_folder.rglob("*")):
+                if item.is_file():
+                    target = root / item.relative_to(source_folder)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(item, target)
+            return True
+        folder = {"Cars": "content/cars", "Tracks": "content/tracks", "Lua Apps": "apps/lua", "Python Apps": "apps/python"}[category]
+        target = root / folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        old = target.with_name(name + ".import_backup")
+        if target.exists():
+            shutil.rmtree(old, ignore_errors=True)
+            target.rename(old)
+        try:
+            os.replace(source_folder, target)  # a move on the same drive, so nothing is copied twice
+        except OSError:
+            if old.exists():
+                old.rename(target)
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+        return True
 
     def import_mods(self):
-            if not self.ac_root:
-                QMessageBox.information(self, "Import Mods", "Set your Assetto Corsa folder first.")
-                return
-            files, _ = QFileDialog.getOpenFileNames(
-                self, "Select mod archives", str(Path.home()),
-                "Mod archives (*.zip *.7z *.rar);;All files (*.*)"
-            )
-            if not files:
-                return
-
-            installed, skipped, errors = [], [], []
-            for filename in files:
-                archive = Path(filename)
+        if not (self.game() / "acs.exe").is_file():
+            raise RuntimeError("Set your Assetto Corsa folder first.")
+        files, _ = QFileDialog.getOpenFileNames(self, "Select mods", str(Path.home()), "Mods and settings (*.zip *.7z *.rar *.ini)")
+        installed, problems = [], []
+        for filename in files:
+            archive = Path(filename)
+            if archive.suffix.lower() == ".ini":
                 try:
-                    with tempfile.TemporaryDirectory(prefix="acm_mod_") as temp_name:
-                        staging = Path(temp_name)
-                        self._extract_archive_safely(archive, staging)
-                        candidates = self._classify_mod_roots(staging)
-                        if not candidates:
-                            errors.append(f"{archive.name}: couldn't identify a car, track, or app from its contents.")
-                            continue
-                        for category, source_folder in candidates:
-                            answer = QMessageBox.question(
-                                self, "Confirm detected mod",
-                                f"Archive: {archive.name}\nDetected: {category}\nFolder: {source_folder.name}\nInstall to the matching Assetto Corsa folder?",
-                                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes
-                            )
-                            if answer != QMessageBox.Yes:
-                                skipped.append(f"{archive.name} ({category})")
-                                continue
-                            if self._install_mod_folder(category, source_folder):
-                                installed.append(f"{source_folder.name} → {category}")
-                            else:
-                                skipped.append(f"{source_folder.name} ({category})")
-                except Exception as exc:
-                    errors.append(f"{archive.name}: {exc}")
+                    done = self.import_ini(archive)
+                    if done: installed.append(done)
+                except Exception as exc: problems.append(f"{archive.name}: {exc}")
+                continue
+            staging = self.game() / "_import_tmp"
+            bar = QProgressDialog(f"Unpacking {archive.name}", None, 0, 100, self)
+            bar.setWindowModality(Qt.WindowModal); bar.setMinimumDuration(0); bar.setAutoClose(False); bar.setAutoReset(False)
+            def report(percent, bar=bar): bar.setValue(percent); QApplication.processEvents()
+            try:
+                report(0)
+                shutil.rmtree(staging, ignore_errors=True)
+                staging.mkdir()
+                self._extract_archive_safely(archive, staging, lambda percent: report(percent * 9 // 10))
+                mods = self._classify_mod_roots(staging)
+                bar.hide()
+                if not mods:
+                    problems.append(f"{archive.name}: no car, track or app found inside.")
+                    continue
+                listing = "\n".join(f"{kind}: {name or archive.stem}" for kind, _, name in mods[:12])
+                question = f"{archive.name}\n\n{listing}\n\nInstall? Existing mods with the same name are replaced."
+                if QMessageBox.question(self, "Import", question) != QMessageBox.Yes:
+                    continue
+                bar.setLabelText(f"Installing {archive.name}"); bar.show(); report(90)
+                for number, (kind, source, name) in enumerate(mods, 1):
+                    name = name or archive.stem
+                    self._install_mod_folder(kind, source, name)
+                    installed.append(f"{kind}: {name}"); report(90 + 10 * number // len(mods))
+            except Exception as exc:
+                problems.append(f"{archive.name}: {exc}")
+            finally:
+                bar.close(); bar.deleteLater()
+                shutil.rmtree(staging, ignore_errors=True)
+        if not files:
+            return
+        self.refresh_contents()
+        QMessageBox.information(self, "Import", "\n".join(["Installed:"] + (installed or ["nothing"]) + problems))
 
-            self.refresh_contents()
-            for kind in ("Python", "Lua"):
-                if hasattr(self, "app_lists"):
-                    self.refresh_apps(kind)
-            summary = f"Installed: {len(installed)}\nSkipped: {len(skipped)}\nErrors: {len(errors)}"
-            if installed:
-                summary += "\n\nInstalled mods:\n" + "\n".join(installed[:12])
-            if skipped:
-                summary += "\n\nSkipped:\n" + "\n".join(skipped[:8])
-            if errors:
-                summary += "\n\nIssues:\n" + "\n".join(errors[:8])
-            QMessageBox.information(self, "Mod import results", summary)
 
 def main():
     app = QApplication(sys.argv); app.setStyle("Fusion"); app.setStyleSheet(STYLE)
     try: scope_csp_override(False)
     except OSError: pass
-    window = ACContentManager(); window.show()
+    window = ACContentManager(); window.showFullScreen()
+    QShortcut(QKeySequence("F11"), window, lambda: window.showNormal() if window.isFullScreen() else window.showFullScreen())
     return app.exec()
 
 if __name__ == "__main__":
