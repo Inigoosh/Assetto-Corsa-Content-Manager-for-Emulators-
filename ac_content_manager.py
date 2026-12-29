@@ -291,6 +291,23 @@ def apply_ui_scale():
     os.environ["QT_ENABLE_HIGHDPI_SCALING"] = "0"
     os.environ["QT_SCALE_FACTOR"] = f"{min(max(scale, 0.6), 3.0):.2f}"
 
+def script_dir(comment):
+    """The folder named in "look for x.lua in extension/..." comments."""
+    m = re.search(r"look for \S+ in (extension/[\w/-]+)", comment or "")
+    return m.group(1) if m else ""
+
+def always_on(path):
+    """True when CSP hides the module's ENABLED switch because it does nothing."""
+    section = ""
+    try: lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError: return False
+    for line in map(str.strip, lines):
+        if line.startswith("["): section = line[1:].split("]", 1)[0]
+        elif section != "BASIC": continue
+        elif line.lower() == "; hidden": return True
+        elif line.startswith("ENABLED="): return "anything" in line or line.lower().endswith("hidden")
+    return False
+
 _CSP_CACHE = {}
 
 def csp_info(path):
@@ -298,7 +315,7 @@ def csp_info(path):
     stamp = path.stat().st_mtime_ns
     if _CSP_CACHE.get(path, (None,))[0] != stamp:
         data = read_ini(path)
-        default = data.get("BASIC", "ENABLED", fallback=None)
+        default = None if always_on(path) else data.get("BASIC", "ENABLED", fallback=None)
         if default is not None: default = "1" if is_on(default) else "0"
         words = [path.stem, path.stem.replace("_", " ")] + [k.replace("_", " ") for sec in data.sections() for k, _ in data.items(sec)]
         _CSP_CACHE[path] = (stamp, default, " ".join(words).lower())
@@ -972,7 +989,7 @@ class ACContentManager(QMainWindow):
             label = QLabel(text); label.setWordWrap(True); label.setTextFormat(Qt.PlainText); label.setStyleSheet("color:#a9a9b5;font-size:13px"); form.addRow(label)
 
         def show(name):
-            self.csp_file = name; files.setCurrentText(name)
+            self.csp_file = name; files.setCurrentText(name); module = name
             page = QWidget(); page.setObjectName("in"); form = QFormLayout(page); form.setRowWrapPolicy(QFormLayout.WrapLongRows)
             while detail.layout().count():
                 old = detail.layout().takeAt(0).widget(); old.hide(); old.deleteLater()
@@ -984,32 +1001,54 @@ class ACContentManager(QMainWindow):
             if about:
                 for key in ("FULLNAME", "SHORT_DESCRIPTION", "DESCRIPTION"):
                     if defaults.get(about, key, fallback=None): note(form, defaults.get(about, key))
-            for sec in defaults.sections():
-                if sec == about: continue
-                title = QLabel(f"<b>{sec.replace('_', ' ').title()}</b>"); form.addRow(title)
-                for key, default in defaults.items(sec):
-                    if key.upper().startswith("HINT"): note(form, default or ""); continue
-                    value = clean(current(name, sec, key, default))
-                    if (sec, key) == ("BASIC", "ENABLED"):
-                        w = QCheckBox("Enabled"); w.setChecked(is_on(value))
-                        def flip(on, n=name):
-                            keep(n, "BASIC", "ENABLED", "1" if on else "0")
-                            ticks[n].setChecked(on)
-                        w.toggled.connect(flip); form.addRow(w); continue
-                    label, tip, kind, data = csp_field(comments.get((sec, key)))
-                    if kind == "hidden": continue
-                    def put(v, a=sec, b=key): keep(name, a, b, v)
-                    if kind == "choice":
-                        w = choice_widget(data, value, put)
-                    elif kind == "bool" or (not kind and value in ("0", "1")):
-                        yes, no = data or ("1", "0")
-                        w = QCheckBox(); w.setChecked(value.lower() == yes.lower())
-                        w.toggled.connect(lambda on, f=put, y=yes, n=no: f(y if on else n))
-                    else:
-                        w = QLineEdit(value); w.textEdited.connect(put)
-                    form.addRow(label if 0 < len(label) <= 50 else key.replace("_", " ").capitalize(), w)
-                    hint = tip or (notes.get((sec, key), "") if not comments.get((sec, key)) else label if len(label) > 50 else "")
-                    if hint: note(form, hint)
+            def rows(name, defaults, notes, comments):
+                for sec in defaults.sections():
+                    if sec == about: continue
+                    title = QLabel(f"<b>{sec.replace('_', ' ').title()}</b>"); form.addRow(title)
+                    for key, default in defaults.items(sec):
+                        if key.lstrip("_").upper().startswith("HINT"): note(form, default or ""); continue
+                        value = clean(current(name, sec, key, default))
+                        if key.startswith("__PLUGIN_SETTINGS"):
+                            plugin(default or ""); continue
+                        if (sec, key) == ("BASIC", "ENABLED") and name == module:
+                            if always_on(base / name): continue
+                            w = QCheckBox("Enabled"); w.setChecked(is_on(value))
+                            def flip(on, n=name):
+                                keep(n, "BASIC", "ENABLED", "1" if on else "0")
+                                ticks[n].setChecked(on)
+                            w.toggled.connect(flip); form.addRow(w); continue
+                        label, tip, kind, data = csp_field(comments.get((sec, key)))
+                        if kind == "hidden": continue
+                        def put(v, a=sec, b=key): keep(name, a, b, v)
+                        folder = script_dir(comments.get((sec, key)))
+                        if folder:
+                            choices = [(x, clean(read_ini(self.game() / folder / x / "manifest.ini").get("ABOUT", "NAME", fallback="")) or x) for x in folders(self.game() / folder)]
+                            if value not in [x for x, _ in choices]: choices.append((value, f"{value} (NOT INSTALLED)"))
+                            w = QComboBox()
+                            for x, title_text in choices: w.addItem(title_text, x)
+                            w.setCurrentIndex(w.findData(value))
+                            def switch(_, box=w, f=put): f(box.currentData()); QTimer.singleShot(0, lambda: show(module))
+                            w.activated.connect(switch)
+                        elif kind == "choice":
+                            w = choice_widget(data, value, put)
+                        elif kind == "bool" or (not kind and value in ("0", "1")):
+                            yes, no = data or ("1", "0")
+                            w = QCheckBox(); w.setChecked(value.lower() == yes.lower())
+                            w.toggled.connect(lambda on, f=put, y=yes, n=no: f(y if on else n))
+                        else:
+                            w = QLineEdit(value); w.textEdited.connect(put)
+                        form.addRow(label if 0 < len(label) <= 50 else key.replace("_", " ").capitalize(), w)
+                        hint = tip or (notes.get((sec, key), "") if not comments.get((sec, key)) else label if len(label) > 50 else "")
+                        if hint: note(form, hint)
+            def plugin(spec):  # "SECTION/KEY, extension/state/lua/group/{0}__settings.ini"
+                try: source, target = (x.strip() for x in spec.split(",", 1)); sec, key = source.split("/", 1)
+                except ValueError: return
+                folder = script_dir(comments.get((sec, key)))
+                script = clean(current(module, sec, key, defaults.get(sec, key, fallback="")))
+                schema = self.game() / folder / script / "settings.ini"
+                if folder and script and schema.is_file():
+                    rows(target.removeprefix("extension/").replace("{0}", script), read_ini(schema), csp_notes(schema), csp_comments(schema))
+            rows(module, defaults, notes, comments)
             area = self.stack.currentWidget()
             if isinstance(area, QScrollArea): area.verticalScrollBar().setValue(0)
 
@@ -1052,9 +1091,9 @@ class ACContentManager(QMainWindow):
         if not known: raise RuntimeError("Install CSP and set the game folder first.")
         folder = cfg_dir() / "extension"
         groups = {}  # module file -> {(section, key): value}
-        if clean(new.get("CONFIGURATION", "VERSION", fallback="")) != "1":  # old presets use MODULE/SECTION
-            old_style = {(s.replace("/", ":", 1), k): v for (s, k), v in values.items()}
-            if any("/" in s for s, _ in values): values = old_style
+        if not any(":" in s for s, _ in values):  # some presets use MODULE/SECTION, whatever their version
+            values = {(s.replace("/", ":", 1), k): v for (s, k), v in values.items()}
+        skipped = []  # settings that could not be matched to a module: reported, never dropped silently
         full = list(dict.fromkeys(s for s, _ in values if ":" in s))
         full += [x for x in new.sections() if ":" in x and x not in full]
         if full:  # full preset: sections are named MODULE:SECTION
@@ -1066,6 +1105,7 @@ class ACContentManager(QMainWindow):
                 module, _, section = (part.strip() for part in sec.partition(":"))
                 target = known.get(module.lower() + ".ini")
                 if section and target: groups[target.name][(section, key)] = value
+                elif sec != "CONFIGURATION": skipped.append(f"{sec} {key}")
         else:
             wanted = re.sub(r"(\s*\(\d+\)| - copy)+(?=\.ini$)", "", Path(filename).name.lower())
             if wanted in known: groups[known[wanted].name] = values
@@ -1074,6 +1114,7 @@ class ACContentManager(QMainWindow):
                 for (sec, key), value in values.items():
                     owners = [n for n, c in configs.items() if c.has_option(sec, key)]
                     if len(owners) == 1: groups.setdefault(owners[0], {})[(sec, key)] = value
+                    else: skipped.append(f"{sec} {key}")
         if not groups: raise RuntimeError(f"No installed CSP module uses the settings in {filename}.")
         folder.mkdir(parents=True, exist_ok=True)
         for name, items in groups.items():
@@ -1083,7 +1124,13 @@ class ACContentManager(QMainWindow):
             if items: set_ini(folder / name, items)
             getattr(self, "pending", {}).pop(name, None)
         self.csp_file = sorted(groups)[0]
-        return ", ".join(sorted(groups)) if len(groups) < 4 else f"{len(groups)} CSP modules"
+        result = ", ".join(sorted(groups)) if len(groups) < 4 else f"{len(groups)} CSP modules"
+        for key, what in (("CONTROLLER", "weather-controllers"), ("IMPLEMENTATION", "weather")):
+            wanted = clean(groups.get("weather_fx.ini", {}).get(("BASIC", key), ""))
+            if wanted and not (self.game() / "extension" / what / wanted).is_dir():
+                result += f"\nWARNING: this preset needs \"{wanted}\" in extension/{what}, which is not installed. The game may render black. Install it (e.g. Pure) or pick another in Weather FX."
+        if skipped: result += f"\n{filename}: {len(skipped)} settings NOT applied, e.g. " + ", ".join(skipped[:4])
+        return result
 
     def import_csp_settings(self):
         paths = self.pick_files("CSP settings", "CSP settings (*.zip *.ini *.7z *.rar)")
