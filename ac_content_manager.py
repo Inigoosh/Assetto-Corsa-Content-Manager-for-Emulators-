@@ -5,7 +5,7 @@ if "--session-watcher" in sys.argv[1:]:
     from session_watcher import main as _watch
     raise SystemExit(_watch([a for a in sys.argv[1:] if a != "--session-watcher"]))
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QPixmap, QIntValidator
+from PySide6.QtGui import QColor, QPixmap, QIntValidator
 from PySide6.QtWidgets import *
 
 APP_NAME = "Assetto Corsa Content Manager"
@@ -19,10 +19,11 @@ QPushButton#nav:checked,QPushButton#blue{background:#e0102a;border:0;font-weight
 QPushButton#launch{background:#e0102a;font-size:20px;font-weight:bold;padding:17px}
 QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QListWidget{background:#1b1b22;border:1px solid #2e2e38;border-radius:7px;padding:7px}
 QLineEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus{border-color:#e0102a}
-QListWidget::item{padding:7px} QListWidget::item:selected{background:#e0102a}
+QListWidget::item{padding:8px 6px} QListWidget::indicator{width:18px;height:18px;margin-right:10px;border:2px solid #8a8a98;border-radius:4px;background:#0b0b0f}
+QListWidget::indicator:checked{background:#e0102a;border-color:#ffffff} QListWidget::indicator:disabled{background:#4a4a55;border-color:#6a6a78} QListWidget::item:selected{background:#e0102a}
 QSlider{background:transparent} QSlider::groove:horizontal{height:6px;background:#2e2e38;border-radius:3px}
 QSlider::sub-page:horizontal{background:#e0102a} QSlider::handle:horizontal{background:#fff;width:16px;margin:-5px 0;border-radius:8px}
-QScrollArea{border:0} QListWidget::indicator{width:18px;height:18px;border:2px solid #6a6a78;border-radius:4px} QListWidget::indicator:checked{background:#e0102a;border-color:#ffffff} QTabWidget::pane{border:0} QTabBar{background:transparent}
+QScrollArea{border:0}  QTabWidget::pane{border:0} QTabBar{background:transparent}
 QTabBar::tab{background:#1b1b22;border:1px solid #2e2e38;border-radius:8px;padding:10px 22px;margin:0 6px 10px 0} QTabBar::tab:selected{background:#e0102a;border-color:#e0102a;font-weight:bold}
 QCheckBox::indicator{width:20px;height:20px;border:2px solid #6a6a78;border-radius:5px} QCheckBox::indicator:checked{background:#e0102a;border-color:#e0102a} QScrollBar:vertical{background:#0b0b0f;width:18px} QScrollBar::handle:vertical{background:#2e2e38;border-radius:5px;min-height:30px}
 QScrollBar::add-line,QScrollBar::sub-line{height:0}"""
@@ -80,14 +81,46 @@ def scope_csp_override(game_has_csp):
     for exe, value in wanted.items():
         with winreg.CreateKey(hkcu, base + rf"\AppDefaults\{exe}\DllOverrides") as key: winreg.SetValueEx(key, "dwrite", 0, winreg.REG_SZ, value)
 
-CONTROL_SECTIONS = ("HEADER", "CONTROLLERS", "STEER", "KEYBOARD")
+CONTROL_SECTIONS = ("HEADER", "CONTROLLERS", "STEER", "THROTTLE", "BRAKES", "KEYBOARD")
+
+CONTROL_SECTIONS = ("HEADER", "CONTROLLERS", "STEER", "THROTTLE", "BRAKES", "KEYBOARD")
 
 def controls_complete(path):
     return all(read_ini(path).has_section(x) for x in CONTROL_SECTIONS)
 
+def default_controls():
+    off = "JOY=-1\nBUTTON=-1\nKEY=-1\n"
+    axis = lambda name, extra="": f"[{name}]\nJOY=-1\nAXLE=-1\nMIN=-1\nMAX=1\n{extra}"
+    text = "[HEADER]\nINPUT_METHOD=KEYBOARD\n[CONTROLLERS]\n" + axis("STEER", "SCALE=1\nLOCK=900\n") + axis("THROTTLE", "GAMMA=1\n")
+    text += axis("BRAKES", "GAMMA=1\n") + axis("CLUTCH", "GAMMA=1\n") + axis("HANDBRAKE", "BUTTON=-1\nKEY=0x20\n")
+    text += "[KEYBOARD]\nGAS=0x26\nBRAKE=0x28\nLEFT=0x25\nRIGHT=0x27\nSTEERING_SPEED=1.75\nSTEERING_OPPOSITE_DIRECTION_SPEED=2.5\nSTEER_RESET_SPEED=1.8\nMOUSE_STEER=0\n"
+    text += "[X360]\nSTEER_GAMMA=2\nSTEER_SPEED=0.2\nSTEER_DEADZONE=0.05\nSPEED_SENSITIVITY=0.1\nJOY_INDEX=0\n[SHIFTER]\nACTIVE=0\nJOY=-1\n"
+    text += "[GEARUP]\nJOY=-1\nBUTTON=-1\nKEY=0x41\n[GEARDN]\nJOY=-1\nBUTTON=-1\nKEY=0x5A\n"
+    text += "".join(f"[{name}]\n{off}" for name in ("DRS", "KERS", "ACTION_HEADLIGHTS", "ACTION_HORN", "ACTION_CHANGE_CAMERA"))
+    return text
+
+def repair_controls(game):
+    """Write a complete keyboard controls.ini, keeping the key bindings already chosen."""
+    target = cfg_dir() / "controls.ini"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    old = read_ini(target)
+    candidates = [Path(str(target) + ".bak")] + sorted(game.glob("cfg/**/*.ini")) + sorted(game.glob("system/cfg/**/*.ini"))
+    source = next((p for p in candidates if controls_complete(p)), None)
+    new = read_ini(source) if source else read_ini(Path("missing"))
+    if not source: new.read_string(default_controls())
+    for section in old.sections():
+        for key, value in old.items(section):
+            if value not in (None, "", "-1") and (key == "KEY" or section == "KEYBOARD"):
+                if not new.has_section(section): new.add_section(section)
+                new.set(section, key, value)
+    new.set("HEADER", "INPUT_METHOD", "KEYBOARD")
+    if target.exists(): shutil.copy2(target, str(target) + ".before_fix")
+    with open(target, "w", encoding="utf-8") as out: new.write(out, space_around_delimiters=False)
+    return f"controls.ini repaired for keyboard using {source.name if source else 'built-in defaults'}.\n{target}"
+
 def set_ini(path, values):  # values: {(section, key): text}; other lines stay as they are
     if path.name == "controls.ini" and not controls_complete(path):
-        raise RuntimeError("controls.ini is missing or incomplete. Launch the game, tap Yes to reset controls, quit, then change controls here.")
+        raise RuntimeError("controls.ini is missing or incomplete. Tap Fix, then Fix controls.ini.")
     c = read_ini(path)
     for (sec, key), val in values.items():
         if not c.has_section(sec): c.add_section(sec)
@@ -125,6 +158,18 @@ GFX = {
 }
 SIZE_SPECS = [(V,"VIDEO","WIDTH","Width","t",1280,None),(V,"VIDEO","HEIGHT","Height","t",720,None),(V,"VIDEO","REFRESH","Refresh","t",60,None)]
 ALL_GFX = SIZE_SPECS + [x for rows in GFX.values() for x in rows] + [(V,"POST_PROCESS","FILTER","PP filter","o","default",None)]
+
+_CSP_CACHE = {}
+
+def csp_info(path):
+    """(has a BASIC/ENABLED switch, its default, searchable text) for one CSP config."""
+    stamp = path.stat().st_mtime_ns
+    if _CSP_CACHE.get(path, (None,))[0] != stamp:
+        data = read_ini(path)
+        default = data.get("BASIC", "ENABLED", fallback=None)
+        words = [path.stem, path.stem.replace("_", " ")] + [k.replace("_", " ") for sec in data.sections() for k, _ in data.items(sec)]
+        _CSP_CACHE[path] = (stamp, default, " ".join(words).lower())
+    return _CSP_CACHE[path][1:]
 
 def csp_notes(path):
     """Descriptions written in a CSP config: comments beside or above a key."""
@@ -195,7 +240,7 @@ class ACContentManager(QMainWindow):
         for name in self.names:
             self.stack.addWidget(QWidget())
             if name in menu:
-                b = QPushButton(name); b.setObjectName("nav"); b.setCheckable(True)
+                b = QPushButton(name); b.setObjectName("nav"); b.setCheckable(True); b.setAutoExclusive(True)
                 b.clicked.connect(lambda _=False, n=name: self.guard(lambda: self.show_page(n))); nav.addWidget(b); self.buttons[name] = b
         nav.addStretch(); self.show_page("Home")
 
@@ -213,6 +258,14 @@ class ACContentManager(QMainWindow):
         self.buttons["CSP Settings"].setVisible(self.csp_installed_now())
 
     def show_page(self, name):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try: self.build_page(name)
+        finally:
+            QApplication.restoreOverrideCursor()
+            current = self.names[self.stack.currentIndex()]  # keep the sidebar matching what is on screen
+            if current in self.buttons: self.buttons[current].setChecked(True)
+
+    def build_page(self, name):
         index = self.names.index(name)
         page = QScrollArea(); page.setWidgetResizable(True); inner = QWidget(); page.setWidget(inner)
         QScroller.grabGesture(page.viewport(), QScroller.TouchGesture)  # swipe to scroll
@@ -372,6 +425,9 @@ class ACContentManager(QMainWindow):
         check = card(box, "Game file check")
         for label, ok in self.file_check():
             line = QLabel(("\u2714  " if ok else "\u2716  Missing: ") + label); line.setStyleSheet("color:#35d07f" if ok else "color:#ff5a6e"); check.addWidget(line)
+        def fix_controls():
+            QMessageBox.information(self, APP_NAME, repair_controls(self.game())); self.show_page("Fix")
+        self.button(check, "Fix controls.ini", fix_controls, True)
         self.button(check, "Check again", lambda: self.show_page("Fix"))
         row = QHBoxLayout(); box.addLayout(row)
         proton = card(row, "Proton fix", 1); proton.addWidget(QLabel("Installed" if ready and self._fix_is_installed() else "Not installed"))
@@ -537,18 +593,21 @@ class ACContentManager(QMainWindow):
         def current(name, sec, key, default):
             return self.pending.get(name, {}).get((sec, key), read_ini(mine / name).get(sec, key, fallback=default)) or ""
         split = QHBoxLayout(); card(outer).addLayout(split)
-        modules = QListWidget(); modules.setFixedWidth(250); QScroller.grabGesture(modules.viewport(), QScroller.TouchGesture)
-        left = QVBoxLayout(); split.addLayout(left); search = QLineEdit(); search.setPlaceholderText("Search settings..."); search.setFixedWidth(250)
+        modules = QListWidget(); modules.setFixedWidth(390); modules.setSpacing(3); modules.setWordWrap(True); QScroller.grabGesture(modules.viewport(), QScroller.TouchGesture)
+        left = QVBoxLayout(); split.addLayout(left); search = QLineEdit(); search.setPlaceholderText("Search settings..."); search.setFixedWidth(390)
         left.addWidget(search); left.addWidget(modules); left.addStretch(); split.setAlignment(left, Qt.AlignTop)
         search.textChanged.connect(lambda t: [modules.item(i).setHidden(t.strip().lower() not in modules.item(i).data(Qt.UserRole + 1)) for i in range(modules.count())])
         detail = QWidget(); detail.setObjectName("in"); QVBoxLayout(detail).setContentsMargins(0,0,0,0); split.addWidget(detail, 1, Qt.AlignTop)
         for name in names:
-            item = QListWidgetItem(name[:-4].replace("_", " ").upper()); item.setData(Qt.UserRole, name)
-            default = read_ini(base / name).get("BASIC", "ENABLED", fallback=None)
-            if default is not None:
+            item = QListWidgetItem(name[:-4].replace("_", " ").upper()); item.setData(Qt.UserRole, name); item.setToolTip(name)
+            default, words = csp_info(base / name)
+            item.setData(Qt.UserRole + 1, words)
+            if default is None:  # no off switch in the file: shown ticked and greyed out
+                item.setCheckState(Qt.Checked); item.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
+                item.setForeground(QColor("#a9a9b5"))
+            else:
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Checked if current(name, "BASIC", "ENABLED", default) == "1" else Qt.Unchecked)
-            item.setData(Qt.UserRole + 1, (name[:-4].replace("_", " ") + " " + " ".join(f"{k} {k.replace('_', ' ')}" for sec in read_ini(base / name).sections() for k, _ in read_ini(base / name).items(sec))).lower())
             modules.addItem(item)
         modules.setFixedHeight(520)
 
@@ -569,12 +628,18 @@ class ACContentManager(QMainWindow):
                 for key in ("FULLNAME", "SHORT_DESCRIPTION", "DESCRIPTION"):
                     if defaults.get(about, key, fallback=None): note(form, defaults.get(about, key))
             for sec in defaults.sections():
-                if sec == about or [k for k, _ in defaults.items(sec)] in ([], ["ENABLED"]) and sec == "BASIC": continue
+                if sec == about: continue
                 title = QLabel(f"<b>{sec.replace('_', ' ').title()}</b>"); form.addRow(title)
                 for key, default in defaults.items(sec):
                     if key.upper().startswith("HINT"): note(form, default or ""); continue
                     value = current(name, sec, key, default)
-                    if (sec, key) == ("BASIC", "ENABLED"): continue  # ticked in the list
+                    if (sec, key) == ("BASIC", "ENABLED"):
+                        w = QCheckBox("Enabled"); w.setChecked(value == "1")
+                        def flip(on, n=name):
+                            keep(n, "BASIC", "ENABLED", "1" if on else "0")
+                            for row in range(modules.count()):
+                                if modules.item(row).data(Qt.UserRole) == n: modules.item(row).setCheckState(Qt.Checked if on else Qt.Unchecked)
+                        w.toggled.connect(flip); form.addRow(w); continue
                     if value in ("0", "1") and "from " not in notes.get((sec, key), "").lower():
                         w = QCheckBox(); w.setChecked(value == "1"); w.toggled.connect(lambda on, a=sec, b=key: keep(name, a, b, "1" if on else "0"))
                     else:
