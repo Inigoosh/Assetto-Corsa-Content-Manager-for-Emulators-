@@ -701,6 +701,19 @@ class ACContentManager(QMainWindow):
             with open(path, "w", encoding="utf-8") as out: merged.write(out, space_around_delimiters=False)
             QMessageBox.information(self, APP_NAME, "Exported " + path)
         self.button(bar, "Save CSP settings", save_all, True); self.button(bar, "Import ZIP / INI", self.import_csp_settings); self.button(bar, "Export INI", export)
+        saved = QHBoxLayout(); top.addLayout(saved)
+        presets = QComboBox(); presets.addItem("Select a preset..."); presets.addItems(self.csp_presets())
+        presets.setCurrentText(getattr(self, "csp_preset", "")); saved.addWidget(presets, 1)
+        def choose_preset(index):
+            if index: self.load_csp_preset(presets.itemText(index)); self.show_page("CSP Settings")
+        presets.activated.connect(lambda i: self.guard(lambda: choose_preset(i)))
+        def create_preset():
+            name, ok = QInputDialog.getText(self, "Save preset", "Preset name:")
+            if not ok: return
+            if name.strip() in self.csp_presets() and QMessageBox.question(self, APP_NAME, "Replace that preset?") != QMessageBox.Yes: return
+            for file, values in self.pending.items(): set_ini(mine / file, values)
+            self.pending.clear(); self.save_csp_preset(name); self.show_page("CSP Settings")
+        self.button(saved, "Save as preset", create_preset)
         def keep(name, sec, key, value): self.pending.setdefault(name, {})[(sec, key)] = value
         def current(name, sec, key, default):
             return self.pending.get(name, {}).get((sec, key), read_ini(mine / name).get(sec, key, fallback=default)) or ""
@@ -764,22 +777,67 @@ class ACContentManager(QMainWindow):
         start = files.currentText()
         if names: modules.setCurrentRow(names.index(start) if start in names else 0)
 
+    def csp_presets(self):
+        return folders(cfg_dir() / "csp_presets")
+
+    def save_csp_preset(self, name):
+        """Keep a copy of every CSP settings file under a name."""
+        name = re.sub(r'[<>:"/\\|?*]', "_", name).strip(" .")
+        if not name: raise RuntimeError("Type a name for the preset.")
+        folder = cfg_dir() / "csp_presets" / name
+        shutil.rmtree(folder, ignore_errors=True); folder.mkdir(parents=True)
+        for f in (cfg_dir() / "extension").glob("*.ini"): shutil.copy2(f, folder / f.name)
+        self.csp_preset = name
+
+    def load_csp_preset(self, name):
+        source, target = cfg_dir() / "csp_presets" / name, cfg_dir() / "extension"
+        if not source.is_dir(): raise RuntimeError("That preset no longer exists.")
+        files = {f.name: f.read_bytes() for f in source.glob("*.ini")}  # read first: it may be the backup itself
+        self.save_csp_preset("Before last switch")
+        target.mkdir(parents=True, exist_ok=True)
+        for f in target.glob("*.ini"): f.unlink()
+        for filename, data in files.items(): (target / filename).write_bytes(data)
+        getattr(self, "pending", {}).clear(); self.csp_preset = name
+
+    def apply_csp_ini(self, filename, data):
+        """Merge an imported .ini into the CSP settings file it belongs to and return that file's name."""
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
+        lines = text.splitlines()
+        while lines and not lines[0].lstrip().startswith("["): lines.pop(0)  # text above the first section breaks parsing
+        new = configparser.ConfigParser(strict=False, interpolation=None, allow_no_value=True, inline_comment_prefixes=(";",))
+        new.optionxform = str; new.read_string("\n".join(lines))
+        values = {(s, k): v for s in new.sections() for k, v in new.items(s) if v is not None}
+        if not values: raise RuntimeError(f"{filename} has no settings in it.")
+        known = {f.name.lower(): f for f in (self.game() / "extension/config").glob("*.ini")}
+        if not known: raise RuntimeError("Install CSP and set the game folder first.")
+        wanted = re.sub(r"(\s*\(\d+\)| - copy)+(?=\.ini$)", "", Path(filename).name.lower())  # "general (1).ini"
+        match = known.get(wanted)
+        if not match:  # renamed file: find the module whose settings it shares
+            def score(f):
+                base = read_ini(f)
+                return sum(base.has_option(s, k) for s, k in values if s != "BASIC") / len(values)
+            best = max(known.values(), key=score)
+            if score(best) < 0.6: raise RuntimeError(f"{filename} does not match any CSP module. Name it like the module, for example general.ini.")
+            match = best
+        set_ini(cfg_dir() / "extension" / match.name, values)
+        getattr(self, "pending", {}).pop(match.name, None)
+        self.csp_file = match.name  # show what was just imported
+        return match.name
+
     def import_csp_settings(self):
         paths = self.pick_files("CSP settings", "CSP settings (*.zip *.ini *.7z *.rar)")
         if not paths: return
-        target = cfg_dir() / "extension"; target.mkdir(parents=True, exist_ok=True); count = 0
+        done, problems = [], []
         def put(name, data):
-            name = Path(name.replace("\\", "/")).name
-            dest = target / name
-            if dest.exists(): shutil.copy2(dest, str(dest) + ".bak")
-            dest.write_bytes(data)
-            getattr(self, "pending", {}).pop(name, None)  # unsaved edits must not hide imported values
+            try: done.append(self.apply_csp_ini(Path(name.replace("\\", "/")).name, data))
+            except Exception as exc: problems.append(str(exc))
         for path in map(Path, paths):
-            if path.suffix.lower() == ".ini": put(path.name, path.read_bytes()); count += 1; continue
+            if path.suffix.lower() == ".ini": put(path.name, path.read_bytes()); continue
             for name, file in self.unpacked(path):
-                if name.lower().endswith(".ini"): put(name, file.read_bytes()); count += 1
-        if not count: raise RuntimeError("No .ini files were found in what you picked.")
-        QMessageBox.information(self, APP_NAME, f"Imported {count} settings files to {target}"); self.show_page("CSP Settings")
+                if name.lower().endswith(".ini"): put(name, file.read_bytes())
+        if not done: raise RuntimeError("\n".join(problems[:5]) or "No .ini files were found in what you picked.")
+        self.save_csp_preset(Path(paths[0]).stem)
+        QMessageBox.information(self, APP_NAME, "\n".join(["Applied to: " + ", ".join(done)] + problems[:5])); self.show_page("CSP Settings")
 
     def tabs(self, box, names):
         widget = QTabWidget(); box.addWidget(widget); layouts = []
@@ -865,11 +923,13 @@ class ACContentManager(QMainWindow):
             if not controls_complete(path): raise RuntimeError("That is not a complete controls file.")
             target = cfg_dir() / "controls.ini"
         else:
-            target = (cfg_dir() / "extension" if kind == kinds[0] else self.game() / "system/cfg/ppfilters") / path.name
+            target = self.game() / "system/cfg/ppfilters" / path.name
+        if kind == kinds[0]:
+            done = self.apply_csp_ini(path.name, path.read_bytes()); self.save_csp_preset(path.stem)
+            return f"{kind}: {done}"
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists(): shutil.copy2(target, str(target) + ".bak")
         shutil.copy2(path, target)
-        if kind == kinds[0]: getattr(self, "pending", {}).pop(path.name, None)
         return f"{kind}: {path.name}"
 
     def page_graphics(self, box):
