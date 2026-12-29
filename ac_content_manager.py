@@ -3,7 +3,7 @@ import functools
 from PySide6.QtGui import QImageReader
 from PySide6.QtCore import QRectF, QSize, QUrl
 from PySide6.QtGui import QPainter, QPainterPath, QShortcut, QKeySequence
-import base64, configparser, ctypes, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, urllib.request, zipfile, time
+import base64, configparser, ctypes, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, urllib.request, zipfile
 from pathlib import Path
 if "--session-watcher" in sys.argv[1:]:
     from session_watcher import main as _watch
@@ -13,20 +13,20 @@ from PySide6.QtGui import QPixmap, QIntValidator
 from PySide6.QtWidgets import *
 
 APP_NAME = "Assetto Corsa Content Manager"
-STYLE = """QWidget{font-family:"Segoe UI";background:transparent;color:#e8e8e8;font-size:17px}
+STYLE = """QWidget{background:transparent;color:#e8e8e8;font-size:17px}
 QLabel,QCheckBox{background:transparent} QFrame#card,QFrame#card QWidget#in{background:transparent} QFrame#card{background:rgba(255,255,255,14);border:1px solid rgba(255,255,255,28);border-radius:10px}
 QFrame#side{background:transparent;border-right:1px solid rgba(255,255,255,28)}
 QPushButton{background:rgba(255,255,255,18);border:1px solid rgba(255,255,255,40);border-radius:10px;padding:12px 18px} QPushButton:hover{border-color:#c62f25}
-QPushButton#mode{padding:16px 4px;font-weight:bold} QPushButton#mode:checked{border:2px solid #c62f25;background:#3a1715}
-QPushButton#nav{background:transparent;border:0;text-align:left;padding:11px 18px}
+QPushButton#mode{padding:8px 4px;font-weight:bold} QPushButton#mode:checked{border:2px solid #c62f25;background:#3a1715}
+QPushButton#nav{background:rgba(255,255,255,12);border:1px solid rgba(255,255,255,40);border-radius:6px;text-align:left;padding:10px 16px}
 QPushButton#nav:checked,QPushButton#blue{background:#c62f25;border:0;font-weight:bold}
-QPushButton#launch{background:#c62f25;font-size:20px;font-weight:bold;padding:17px}
+QPushButton#launch{background:#c62f25;font-size:20px;font-weight:bold;padding:11px}
 QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QListWidget{background:rgba(255,255,255,18);border:1px solid rgba(255,255,255,40);border-radius:10px;padding:7px}
 QLineEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus{border-color:#c62f25}
 QListWidget::item{padding:8px 6px} QListWidget::indicator{width:18px;height:18px;margin-right:10px;border:2px solid #8a8a98;border-radius:4px;background:transparent}
 QListWidget::indicator:checked{background:#c62f25;border-color:#ffffff} QListWidget::indicator:disabled{background:#4a4a55;border-color:#6a6a78} QListWidget::item:selected{background:#c62f25}
 QSlider{background:transparent} QSlider::groove:horizontal{height:6px;background:rgba(255,255,255,40);border-radius:3px}
-QSlider::sub-page:horizontal{background:#c62f25} QSlider::handle:horizontal{background:#fff;width:16px;margin:-5px 0;border-radius:10px}
+QSlider::sub-page:horizontal{background:#c62f25} QSlider::handle:horizontal{background:#fff;width:18px;height:18px;margin:-6px 0;border-radius:9px}
 QScrollArea{border:0} QWidget#row,QWidget#row QCheckBox,QWidget#row QLabel{background:transparent}  QTabWidget::pane{border:0} QTabBar{background:transparent}
 QTabBar::tab{background:rgba(255,255,255,18);border:1px solid rgba(255,255,255,40);border-radius:10px;padding:10px 22px;margin:0 6px 10px 0} QTabBar::tab:selected{background:#c62f25;border-color:#c62f25;font-weight:bold}
 QCheckBox::indicator{width:20px;height:20px;border:2px solid #6a6a78;border-radius:5px} QCheckBox::indicator:checked{background:#c62f25;border-color:#ffffff} QScrollBar:vertical{background:transparent;width:18px} QScrollBar::handle:vertical{background:rgba(255,255,255,40);border-radius:5px;min-height:30px}
@@ -276,7 +276,7 @@ class ACContentManager(QMainWindow):
         top = QHBoxLayout(); right.addLayout(top); titles = QVBoxLayout(); top.addLayout(titles, 1)
         self.title, self.subtitle = QLabel(), QLabel(); self.title.setStyleSheet("font-size:32px;font-weight:bold"); self.subtitle.setStyleSheet("color:#a9a9b5")
         titles.addWidget(self.title); titles.addWidget(self.subtitle)
-        for text, job in (("Set Game Folder", self.choose_folder), ("Fix", lambda: self.show_page("Fix")), ("Import Mods", self.do_import), ("Exit", self.close)):
+        for text, job in (("+ Import", self.do_import), ("Fix", lambda: self.show_page("Fix")), ("Game Folder", self.choose_folder), ("Exit", self.close)):
             b = QPushButton(text); b.clicked.connect(lambda _=False, j=job: self.guard(j)); top.addWidget(b, 0, Qt.AlignTop)
         self.stack = QStackedWidget(); right.addWidget(self.stack)
         menu = ["Home", "Contents", "Controls", "Assists", "Graphics", "Audio", "Apps", "CSP", "CSP Settings"]
@@ -393,10 +393,10 @@ class ACContentManager(QMainWindow):
             spin.setValue(value if decimal else int(value)); slider.setValue(int(value * scale))
             slider.valueChanged.connect(lambda v, s=spin, k=scale: s.setValue(v / k if k > 1 else v))
             spin.valueChanged.connect(lambda v, s=slider, k=scale: (s.blockSignals(True), s.setValue(int(round(v * k))), s.blockSignals(False)))
-            slider.setFixedWidth(320)
+            slider.setMinimumWidth(200)
             for col, w in enumerate((QLabel(label), slider, spin)): grid.addWidget(w, r, col)
             fields.append((file, sec, key, spin, spin.value()))
-        grid.setColumnStretch(3, 1)
+        grid.setColumnStretch(1, 1)
         def apply():
             changed = {}
             for file, sec, key, spin, before in fields:
@@ -427,7 +427,8 @@ class ACContentManager(QMainWindow):
         grid.addWidget(QLabel(label), row, 0); grid.addWidget(combo, row, 1)
 
     def page_home(self, box):
-        modes = card(box, "Select Session Mode"); line = QHBoxLayout(); modes.addLayout(line); group = QButtonGroup(modes)
+        box.setSpacing(8); settings = QHBoxLayout(); box.addLayout(settings)
+        modes = card(settings, "Select Session Mode", 1); line = QHBoxLayout(); modes.addLayout(line); group = QButtonGroup(modes)
         for name in ("Practice", "Hot Lap", "Race", "Drift", "Drag"):
             b = QPushButton(name); b.setObjectName("mode"); b.setCheckable(True); b.setChecked(name == self.mode); group.addButton(b); line.addWidget(b)
             b.clicked.connect(lambda _=False, n=name: self.choose("mode", n))
@@ -435,22 +436,24 @@ class ACContentManager(QMainWindow):
         foes.valueChanged.connect(lambda v: self.choose("opponents", v)); modes.addWidget(foes)
         foes.setVisible(self.mode == "Race")
         group.buttonClicked.connect(lambda b: foes.setVisible(b.text() == "Race"))
-        sky = card(box, "Time and Weather")
+        sky = card(settings, "Time and Weather", 1); grid = QGridLayout(); grid.setHorizontalSpacing(18); sky.addLayout(grid)
+        def cell(n):
+            column = QVBoxLayout(); column.setSpacing(2); grid.addLayout(column, n // 2, n % 2); return column
         low, high = (0.0, 23.5) if self.csp_installed_now() else (8.0, 18.0)
         clock = QLabel(); slider = QSlider(Qt.Horizontal); slider.setRange(int(low * 2), int(high * 2)); slider.setValue(int(min(max(self.hour, low), high) * 2))
         def show_time(v): clock.setText(f"Time: {v // 2:02d}:{(v % 2) * 30:02d}")
         def tick(v): show_time(v); self.choose("hour", v / 2)
-        slider.valueChanged.connect(tick); show_time(slider.value()); sky.addWidget(clock); sky.addWidget(slider)
+        slider.valueChanged.connect(tick); show_time(slider.value()); c = cell(0); c.addWidget(clock); c.addWidget(slider)
         weather = QComboBox(); weather.addItems(folders(self.game() / "content/weather"))
         if self.weather: weather.setCurrentText(self.weather)
         else: self.weather = weather.currentText()
-        weather.currentTextChanged.connect(lambda t: self.choose("weather", t)); sky.addWidget(weather)
+        weather.currentTextChanged.connect(lambda t: self.choose("weather", t)); c = cell(1); c.addWidget(QLabel("Weather")); c.addWidget(weather)
 
-        for key, text, low, high, unit in (("grip", "Grip", 80, 100, " %"), ("air", "Air temperature", 0, 36, " \u00b0C"), ("road", "Track temperature", 0, 60, " \u00b0C")):
+        for n, (key, text, low, high, unit) in enumerate((("grip", "Grip", 80, 100, " %"), ("air", "Air temperature", 0, 36, " \u00b0C"), ("road", "Track temperature", 0, 60, " \u00b0C")), 2):
             label, bar = QLabel(), QSlider(Qt.Horizontal); bar.setRange(low, high); bar.setValue(getattr(self, key))
             def show(v, label=label, text=text, unit=unit): label.setText(f"{text}: {v}{unit}")
             def move(v, key=key, show=show): show(v); self.choose(key, v)
-            bar.valueChanged.connect(move); show(bar.value()); sky.addWidget(label); sky.addWidget(bar)
+            bar.valueChanged.connect(move); show(bar.value()); c = cell(n); c.addWidget(label); c.addWidget(bar)
         modes.addWidget(QLabel("Spawn point"))
         line, spawns, points = QHBoxLayout(), QButtonGroup(sky), {}; line.setSpacing(8); modes.addLayout(line)
         for text, value in (("Pit", "PIT"), ("Hotlap start", "HOTLAP_START"), ("Start line", "START")):
@@ -458,12 +461,12 @@ class ACContentManager(QMainWindow):
             b.clicked.connect(lambda _=False, v=value: self.choose("spawn", v))
         def mark(mode): points.get(self.spawn or {"Hot Lap": "HOTLAP_START", "Race": "START", "Drag": "START"}.get(mode, "PIT"), points["PIT"]).setChecked(True)
         group.buttonClicked.connect(lambda b: mark(b.text())); mark(self.mode)
-        sky.setSpacing(8); modes.setSpacing(8)
+        modes.addStretch()
 
-        row = QHBoxLayout(); box.addLayout(row)
+        row = QHBoxLayout(); box.insertLayout(0, row)
         for kind, title, attr, sub in (("cars", "Select Car", "car", "skin"), ("tracks", "Select Track", "track", "layout")):
-            panel = card(row, title, 1); shot = Preview(max(260, QApplication.primaryScreen().availableSize().height() - 420)); panel.addWidget(shot)
-            main, extra = QComboBox(), QComboBox(); panel.addWidget(main); panel.addWidget(extra)
+            panel = card(row, title, 1); shot = Preview(max(150, QApplication.primaryScreen().availableSize().height() - 610)); panel.addWidget(shot)
+            main, extra = QComboBox(), QComboBox(); pickers = QHBoxLayout(); panel.addLayout(pickers); pickers.addWidget(main, 1); pickers.addWidget(extra, 1)
             main.addItems(folders(self.game() / "content" / kind))
             if getattr(self, attr): main.setCurrentText(getattr(self, attr))
             def draw(_=None, kind=kind, attr=attr, sub=sub, main=main, extra=extra, shot=shot):
@@ -481,16 +484,13 @@ class ACContentManager(QMainWindow):
 
         row = QHBoxLayout(); box.addLayout(row)
         go = QPushButton("\u25b6  Launch Assetto Corsa"); go.setObjectName("launch"); go.clicked.connect(lambda _=False: self.guard(self.launch)); row.addWidget(go, 2)
-        view = QPushButton("Showroom"); view.setObjectName("launch"); view.clicked.connect(lambda _=False: self.guard(self.showroom)); row.addWidget(view, 1)
 
     def page_contents(self, box):
         row = QHBoxLayout(); box.addLayout(row)
         for kind, attr, sub, title, second in (("cars", "car", "skin", "Cars", "Livery"), ("tracks", "track", "layout", "Tracks", "Layout")):
-            panel = card(row, title, 1); shot = Preview(230); panel.addWidget(shot)
-            lists = QHBoxLayout(); panel.addLayout(lists)
-            left, right = QVBoxLayout(), QVBoxLayout(); lists.addLayout(left, 3); lists.addLayout(right, 2)
-            names = QListWidget(); names.setMinimumHeight(240); left.addWidget(QLabel(title[:-1])); left.addWidget(names)
-            variants = QListWidget(); variants.setMinimumHeight(240); right.addWidget(QLabel(second)); right.addWidget(variants)
+            panel = card(row, title, 1); shot = Preview(max(200, QApplication.primaryScreen().availableSize().height() - 340)); panel.addWidget(shot)
+            names, variants = QComboBox(), QComboBox()
+            for text, combo in ((title[:-1], names), (second, variants)): panel.addWidget(QLabel(text)); panel.addWidget(combo)
             def draw(_=None, kind=kind, attr=attr, sub=sub, shot=shot):
                 path = self.preview(kind, getattr(self, attr), getattr(self, sub))
                 shot.show_path(path); self.save_state()
@@ -501,11 +501,14 @@ class ACContentManager(QMainWindow):
                 options = folders(self.game() / "content/cars" / name / "skins") if kind == "cars" else self.layouts(name)
                 variants.blockSignals(True); variants.clear(); variants.addItems(options)
                 setattr(self, sub, keep if keep in options else options[0] if options else "")
-                if options: variants.setCurrentRow(options.index(getattr(self, sub)))
+                if options: variants.setCurrentIndex(options.index(getattr(self, sub)))
                 variants.blockSignals(False); draw()
             names.currentTextChanged.connect(pick); variants.currentTextChanged.connect(pick_variant)
-            items = folders(self.game() / "content" / kind); names.addItems(items)
-            if items: names.setCurrentRow(items.index(getattr(self, attr)) if getattr(self, attr) in items else 0)
+            items = folders(self.game() / "content" / kind)
+            names.blockSignals(True); names.addItems(items)
+            if getattr(self, attr) in items: names.setCurrentIndex(items.index(getattr(self, attr)))
+            names.blockSignals(False)
+            if items: pick(names.currentText())
             else: draw()
 
     def page_fix(self, box):
@@ -600,28 +603,6 @@ class ACContentManager(QMainWindow):
             subprocess.Popen([me, "--session-watcher", "--pid", str(process.pid), "--manager", me], creationflags=0x08000208, close_fds=True)
             QApplication.quit()
 
-    def showroom(self):
-        """Open the selected car and livery in the game's own showroom."""
-        self.save_state()
-        game, exe = self.game(), self.game() / "acShowroom.exe"
-        if not exe.is_file(): raise RuntimeError("acShowroom.exe is not in the game folder.")
-        if not self.car: raise RuntimeError("Pick a car first.")
-        rooms = folders(game / "content/showroom")
-        if not rooms: raise RuntimeError("No showrooms were found in content/showroom.")
-        room = "showroom" if "showroom" in rooms else rooms[0]
-        set_ini(cfg_dir() / "showroom_start.ini", {("SHOWROOM", "CAR"): self.car, ("SHOWROOM", "SKIN"): self.skin, ("SHOWROOM", "TRACK"): room})
-        if not (game / "steam_appid.txt").exists(): (game / "steam_appid.txt").write_text("244210")
-        process, started = subprocess.Popen([str(exe)], cwd=str(game)), time.monotonic()
-        self.showMinimized()  # the full screen manager can cover the showroom
-        timer = QTimer(self)
-        def watch():
-            code = process.poll()
-            if code is None: return
-            timer.stop(); timer.deleteLater(); self.showFullScreen()
-            if time.monotonic() - started < 20:
-                QMessageBox.warning(self, APP_NAME, f"The showroom closed right away (exit code {code}).")
-        timer.timeout.connect(watch); timer.start(500)
-
     def page_apps(self, box):
         apps, ini = self.game() / "apps", cfg_dir() / "python.ini"
         row = QHBoxLayout(); box.addLayout(row)
@@ -648,6 +629,12 @@ class ACContentManager(QMainWindow):
             return "#35d07f", f"CSP {version} is installed"
         if any(have.values()): return "#ffb020", "CSP is only partly installed. Missing: " + ", ".join(k for k, v in have.items() if not v)
         return "#ff5a6e", "CSP is not installed"
+
+    def delete_csp(self):
+        if QMessageBox.question(self, APP_NAME, "Delete CSP? This removes dwrite.dll and the extension folder from the game.") != QMessageBox.Yes: return
+        (self.game() / "dwrite.dll").unlink(missing_ok=True)
+        if (self.game() / "extension").is_dir(): shutil.rmtree(self.game() / "extension")
+        scope_csp_override(False); self.show_page("CSP")
 
     def page_csp(self, outer):
         box = card(outer, "Custom Shaders Patch")
@@ -843,7 +830,7 @@ class ACContentManager(QMainWindow):
             try: value = float(now)
             except ValueError: value = default
             w.setValue(value if decimal else int(value))
-            bar = QSlider(Qt.Horizontal); bar.setFixedWidth(320); grid.setColumnStretch(3, 1); top = 100000 if key == "RENDER_DISTANCE" else extra[1]
+            bar = QSlider(Qt.Horizontal); bar.setMinimumWidth(200); grid.setColumnStretch(1, 1); top = 100000 if key == "RENDER_DISTANCE" else extra[1]
             bar.setRange(int(extra[0] * scale), int(top * scale)); bar.setValue(int(value * scale))
             bar.valueChanged.connect(lambda v: w.setValue(v / scale if decimal else v))
             w.valueChanged.connect(lambda v: (bar.blockSignals(True), bar.setValue(int(v * scale)), bar.blockSignals(False), save(v)))
@@ -1559,7 +1546,7 @@ class ACContentManager(QMainWindow):
 
 
 def main():
-    app = QApplication(sys.argv); app.setStyle("Fusion"); app.setStyleSheet(STYLE)
+    app = QApplication(sys.argv); app.setStyle("Fusion"); font = app.font(); font.setFamilies(["Segoe UI", "Tahoma", "Arial"]); app.setFont(font); app.setStyleSheet(STYLE)
     try: scope_csp_override(False)
     except OSError: pass
     window = ACContentManager(); window.showFullScreen()
