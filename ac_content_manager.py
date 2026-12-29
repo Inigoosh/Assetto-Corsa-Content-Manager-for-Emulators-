@@ -166,6 +166,131 @@ GFX = {
 SIZE_SPECS = [(V,"VIDEO","WIDTH","Width","t",1280,None),(V,"VIDEO","HEIGHT","Height","t",720,None),(V,"VIDEO","REFRESH","Refresh","t",60,None)]
 ALL_GFX = SIZE_SPECS + [x for rows in GFX.values() for x in rows] + [(V,"POST_PROCESS","FILTER","PP filter","o","default",None)]
 
+def clean(value):
+    """An ini value without its trailing ; comment."""
+    return (value or "").split(";", 1)[0].strip()
+
+def is_on(value):
+    return clean(value).lower() in ("1", "true", "on", "yes")
+
+UPPER = {"ac","acc","bmw","amg","ktm","rss","vrc","urd","gt","gtr","gte","gtc","dtm","lmp","lmdh","lmh","wec","gp","rs","gts","gto","evo","f1","usa","uk","jdm","mg","tvr","srt","nsx","ii","iii","iv"}
+
+def pretty(ident):
+    words = re.sub(r"^ks_", "", ident).replace("_", " ").replace("-", " ").split()
+    return " ".join(w if w != w.lower() else w.upper() if w in UPPER or any(c.isdigit() for c in w) else w.capitalize() for w in words) or ident
+
+def json_name(path, key="name"):
+    try: raw = path.read_bytes()
+    except OSError: return ""
+    try: text = raw.decode("utf-8-sig")
+    except UnicodeError: text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "latin-1", errors="replace")
+    try: value = json.loads(text, strict=False).get(key, "")
+    except (ValueError, AttributeError):  # many mods ship slightly broken JSON
+        found = re.search(rf'"{key}"\s*:\s*"([^"\r\n]*)"', text); value = found.group(1) if found else ""
+    return value.strip() if isinstance(value, str) else ""
+
+@functools.lru_cache(maxsize=4096)
+def display_name(game, kind, name, variant=""):
+    """The name from the mod's own UI files, or a tidied folder name."""
+    base = Path(game) / "content" / kind / name
+    if kind == "cars":
+        if variant: return json_name(base / "skins" / variant / "ui_skin.json", "skinname") or pretty(variant)
+        return json_name(base / "ui/ui_car.json") or pretty(name)
+    if kind == "weather":
+        return clean(read_ini(base / "weather.ini").get("LAUNCHER", "NAME", fallback="")) or pretty(name)
+    if variant: return json_name(base / "ui" / variant / "ui_track.json") or pretty(variant)
+    main = json_name(base / "ui/ui_track.json")
+    if main: return main
+    found = [n for n in (json_name(f) for f in sorted(base.glob("ui/*/ui_track.json"))) if n]
+    common = os.path.commonprefix(found)
+    if len(found) > 1 and common not in found: common = common[:common.rfind(" ") + 1]
+    return common.strip(" -(|:") if len(common.strip(" -(|:")) > 2 else pretty(name)
+
+def fill_combo(combo, game, kind, idents, parent=""):
+    """Show readable names, keep folder names as the item data."""
+    rows = [(display_name(str(game), kind, parent or x, x if parent else ""), x) for x in idents]
+    labels = [r[0] for r in rows]
+    for label, ident in sorted(rows, key=lambda r: r[0].lower()):
+        combo.addItem(f"{label} [{ident}]" if labels.count(label) > 1 else label, ident)
+
+def select(combo, ident):
+    index = combo.findData(ident)
+    if index >= 0: combo.setCurrentIndex(index)
+
+def csp_comments(path):
+    """(section, key) -> the comment written after the value."""
+    found, section = {}, ""
+    try: lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError: return found
+    for line in map(str.strip, lines):
+        if line.startswith("["): section = line[1:].split("]", 1)[0]
+        elif "=" in line and not line.startswith(";"):
+            key, rest = line.split("=", 1)
+            if ";" in rest: found[(section, key.strip())] = rest.split(";", 1)[1].strip()
+    return found
+
+def csp_field(comment):
+    """Read Content Manager's comment format: Label (tooltip); type or choices."""
+    m = re.match(r"^([^(;]*)(?:\(([^)]+)\))?(?:;(.*))?", comment or "")
+    label, tip, desc = ((x or "").strip() for x in m.groups())
+    quoted = []
+    def hide(q): quoted.append(q.group(1)); return f"\x00{len(quoted)-1}\x00"
+    desc = re.sub(r'["\'`\u201c]([^"\'`\u201c\u201d]*)["\'`\u201d]', hide, desc)
+    def show(t): return re.sub("\x00(\\d+)\x00", lambda q: quoted[int(q.group(1))], t).strip()
+    desc = re.split(r";|\b(?:only with|not available with|hidden with|visible with)\b", desc)[0].strip()
+    if desc.lower() == "hidden": return label, tip, "hidden", None
+    r = re.match(r"from\s+(-?\d+(?:\.\d*)?)(?: ?[^\s\d,]+)?\s+to\s+(-?\d+(?:\.\d*)?)", desc, re.I)
+    if r or re.match(r"(number|float|key|button|keyboard|file|filename|dir|directory|folder|path|look for)\b", desc, re.I):
+        return label, tip, "text", None
+    if "," in desc:
+        choices = []
+        for part in re.split(r",|\bor\b", desc):
+            part = part.strip()
+            if not part or part == "__separator__": continue
+            a = re.match(r"^(.+?)(?:\s+for\s+|=)(.+)$", part)
+            b = re.match(r"^(.+?)\s+is\s+(.+)$", part)
+            if a: value, name = show(a.group(1)), show(a.group(2))
+            elif b: name, value = show(b.group(1)), show(b.group(2))
+            else: value = name = show(part)
+            if b and not a and re.fullmatch(r"-?\d+", name) and not re.fullmatch(r"-?\d+", value): value, name = name, value
+            choices.append((value, name[:1].upper() + name[1:]))
+        if len(choices) > 1: return label, tip, "choice", choices
+    pair = re.match(r"^(\S+)\s+or\s+(\S+)$", desc, re.I)
+    if pair: return label, tip, "bool", (show(pair.group(1)), show(pair.group(2)))
+    return label, tip, "", None
+
+def choice_widget(choices, value, changed):
+    """Selector buttons for a few short choices, a drop-down list for many."""
+    known = [v for v, _ in choices]
+    same = next((v for v in known if v.lower() == value.lower()), None)
+    if same is None: choices, same = choices + [(value, value)], value
+    if len(choices) <= 4 and sum(len(n) for _, n in choices) <= 34:
+        holder = QWidget(); holder.setObjectName("in"); row = QHBoxLayout(holder); row.setContentsMargins(0,0,0,0); group = QButtonGroup(holder)
+        for v, name in choices:
+            b = QPushButton(name); b.setObjectName("mode"); b.setCheckable(True); b.setChecked(v == same); group.addButton(b); row.addWidget(b, 1)
+            b.clicked.connect(lambda _=False, v=v: changed(v))
+        return holder
+    combo = QComboBox()
+    for v, name in choices: combo.addItem(name, v)
+    combo.setCurrentIndex(combo.findData(same)); combo.currentIndexChanged.connect(lambda _: changed(combo.currentData()))
+    return combo
+
+UI_SIZES = ["Auto", "75", "90", "100", "110", "125", "150", "175", "200"]
+
+def apply_ui_scale():
+    """Must run before QApplication is created."""
+    try: choice = str(json.loads((Path.home() / ".ac_manager.json").read_text()).get("ui_size", "Auto"))
+    except Exception: choice = "Auto"
+    scale = 1.0
+    try:
+        if choice != "Auto": scale = int(choice) / 100
+        elif os.name == "nt":
+            user32 = ctypes.windll.user32; user32.SetProcessDPIAware()
+            scale = min(user32.GetSystemMetrics(0) / 1280, user32.GetSystemMetrics(1) / 720)
+    except Exception: pass
+    os.environ["QT_ENABLE_HIGHDPI_SCALING"] = "0"
+    os.environ["QT_SCALE_FACTOR"] = f"{min(max(scale, 0.6), 3.0):.2f}"
+
 _CSP_CACHE = {}
 
 def csp_info(path):
@@ -174,6 +299,7 @@ def csp_info(path):
     if _CSP_CACHE.get(path, (None,))[0] != stamp:
         data = read_ini(path)
         default = data.get("BASIC", "ENABLED", fallback=None)
+        if default is not None: default = "1" if is_on(default) else "0"
         words = [path.stem, path.stem.replace("_", " ")] + [k.replace("_", " ") for sec in data.sections() for k, _ in data.items(sec)]
         _CSP_CACHE[path] = (stamp, default, " ".join(words).lower())
     return _CSP_CACHE[path][1:]
@@ -298,7 +424,7 @@ class ACContentManager(QMainWindow):
         self.saved = Path.home() / ".ac_manager.json"
         try: kept = json.loads(self.saved.read_text())
         except Exception: kept = {}
-        self.ac_root = kept.get("root", "")
+        self.ac_root, self.ui_size = kept.get("root", ""), kept.get("ui_size", "Auto")
         self.resize(1280, 900); self.car = self.track = self.skin = self.layout = self.weather = ""; self.mode, self.hour, self.opponents = "Practice", 13.0, 5
         self.grip, self.air, self.road, self.spawn = 100, 26, 32, ""
         for key in ("car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn"):
@@ -313,7 +439,7 @@ class ACContentManager(QMainWindow):
         top = QHBoxLayout(); right.addLayout(top); titles = QVBoxLayout(); top.addLayout(titles, 1)
         self.title, self.subtitle = QLabel(), QLabel(); self.title.setStyleSheet("font-size:32px;font-weight:bold"); self.subtitle.setStyleSheet("color:#a9a9b5")
         titles.addWidget(self.title); titles.addWidget(self.subtitle)
-        for text, job in (("+ Import", self.do_import), ("Fix", lambda: self.show_page("Fix")), ("Game Folder", self.choose_folder), ("Exit", self.close)):
+        for text, job in (("+ Import", self.do_import), ("Fix", lambda: self.show_page("Fix")), ("Game Folder", self.choose_folder), ("UI Size", self.choose_ui_size), ("Exit", self.close)):
             b = QPushButton(text); b.clicked.connect(lambda _=False, j=job: self.guard(j)); top.addWidget(b, 0, Qt.AlignTop)
         self.stack = QStackedWidget(); right.addWidget(self.stack)
         menu = ["Home", "Contents", "Controls", "Assists", "Graphics", "Audio", "Apps", "CSP", "CSP Settings"]
@@ -328,7 +454,7 @@ class ACContentManager(QMainWindow):
     def save_state(self):
         keys = ("car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn", "skins", "track_layouts")
         data = {key: getattr(self, key) for key in keys}
-        data["root"] = self.ac_root
+        data["root"], data["ui_size"] = self.ac_root, self.ui_size
         try:  # write a temp file first, so a killed app cannot leave a half-written save
             temp = self.saved.with_name(self.saved.name + ".tmp")
             temp.write_text(json.dumps(data)); temp.replace(self.saved)
@@ -345,6 +471,17 @@ class ACContentManager(QMainWindow):
 
     def closeEvent(self, event):
         self.save_state(); super().closeEvent(event)
+
+    def choose_ui_size(self):
+        labels = [x if x == "Auto" else x + "%" for x in UI_SIZES]
+        current = UI_SIZES.index(self.ui_size) if self.ui_size in UI_SIZES else 0
+        picked, ok = QInputDialog.getItem(self, "UI Size", "Size (Auto follows the screen resolution):", labels, current, False)
+        if not ok: return
+        self.ui_size = picked.rstrip("%"); self.save_state()
+        if QMessageBox.question(self, APP_NAME, "Restart now to apply the new size?") == QMessageBox.Yes:
+            command = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, str(Path(__file__).resolve())]
+            env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"); env.pop("QT_SCALE_FACTOR", None)
+            subprocess.Popen(command, env=env); self.close()
 
     def pick_files(self, title, kinds):
         dialog = QFileDialog(self, title); dialog.setOption(QFileDialog.DontUseNativeDialog, True)
@@ -375,6 +512,7 @@ class ACContentManager(QMainWindow):
             if current in self.buttons: self.buttons[current].setChecked(True)
 
     def build_page(self, name):
+        display_name.cache_clear()  # mods may have been imported since last time
         index = self.names.index(name)
         page = QScrollArea(); page.setWidgetResizable(True); inner = QWidget(); page.setWidget(inner)
         QScroller.grabGesture(page.viewport(), QScroller.TouchGesture)  # swipe to scroll
@@ -481,10 +619,10 @@ class ACContentManager(QMainWindow):
         def show_time(v): clock.setText(f"Time: {v // 2:02d}:{(v % 2) * 30:02d}")
         def tick(v): show_time(v); self.choose("hour", v / 2)
         slider.valueChanged.connect(tick); show_time(slider.value()); c = cell(0); c.addWidget(clock); c.addWidget(slider)
-        weather = QComboBox(); weather.addItems(folders(self.game() / "content/weather"))
-        if self.weather: weather.setCurrentText(self.weather)
-        else: self.weather = weather.currentText()
-        weather.currentTextChanged.connect(lambda t: self.choose("weather", t)); c = cell(1); c.addWidget(QLabel("Weather")); c.addWidget(weather)
+        weather = QComboBox(); fill_combo(weather, self.game(), "weather", folders(self.game() / "content/weather"))
+        if self.weather: select(weather, self.weather)
+        else: self.weather = weather.currentData() or ""
+        weather.currentIndexChanged.connect(lambda _: self.choose("weather", weather.currentData() or "")); c = cell(1); c.addWidget(QLabel("Weather")); c.addWidget(weather)
 
         for n, (key, text, low, high, unit) in enumerate((("grip", "Grip", 80, 100, " %"), ("air", "Air temperature", 0, 36, " \u00b0C"), ("road", "Track temperature", 0, 60, " \u00b0C")), 2):
             label, bar = QLabel(), QSlider(Qt.Horizontal); bar.setRange(low, high); bar.setValue(getattr(self, key))
@@ -504,20 +642,20 @@ class ACContentManager(QMainWindow):
         for kind, title, attr, sub in (("cars", "Select Car", "car", "skin"), ("tracks", "Select Track", "track", "layout")):
             panel = card(row, title, 1); shot = Preview(max(150, QApplication.primaryScreen().availableSize().height() - 610)); panel.addWidget(shot)
             main, extra = QComboBox(), QComboBox(); pickers = QHBoxLayout(); panel.addLayout(pickers); pickers.addWidget(main, 1); pickers.addWidget(extra, 1)
-            main.addItems(folders(self.game() / "content" / kind))
-            if getattr(self, attr): main.setCurrentText(getattr(self, attr))
+            fill_combo(main, self.game(), kind, folders(self.game() / "content" / kind))
+            select(main, getattr(self, attr))
             def draw(_=None, kind=kind, attr=attr, sub=sub, main=main, extra=extra, shot=shot):
-                if main.currentText():
-                    setattr(self, sub, extra.currentText()); self.remember(kind, main.currentText(), extra.currentText())
-                shot.show_path(self.preview(kind, main.currentText(), extra.currentText())); self.save_state()
-            def fill(_=None, kind=kind, attr=attr, sub=sub, main=main, extra=extra, draw=draw):
-                name = main.currentText(); keep = self.remembered(kind, name)
+                name, variant = main.currentData() or "", extra.currentData() or ""
+                if name: setattr(self, sub, variant); self.remember(kind, name, variant)
+                shot.show_path(self.preview(kind, name, variant)); self.save_state()
+            def fill(_=None, kind=kind, attr=attr, main=main, extra=extra, draw=draw):
+                name = main.currentData() or ""; keep = self.remembered(kind, name)
                 if name: setattr(self, attr, name)
                 extra.blockSignals(True); extra.clear()
-                extra.addItems(folders(self.game() / "content/cars" / name / "skins") if kind == "cars" and name else self.layouts(name) if kind == "tracks" else [])
-                if keep: extra.setCurrentText(keep)
+                options = folders(self.game() / "content/cars" / name / "skins") if kind == "cars" and name else self.layouts(name) if kind == "tracks" else []
+                fill_combo(extra, self.game(), kind, options, name); select(extra, keep)
                 extra.blockSignals(False); extra.setVisible(extra.count() > 0); draw()
-            main.currentTextChanged.connect(fill); extra.currentTextChanged.connect(draw); fill()
+            main.currentIndexChanged.connect(fill); extra.currentIndexChanged.connect(draw); fill()
 
         row = QHBoxLayout(); box.addLayout(row)
         go = QPushButton("\u25b6  Launch Assetto Corsa"); go.setObjectName("launch"); go.clicked.connect(lambda _=False: self.guard(self.launch)); row.addWidget(go, 2)
@@ -531,32 +669,31 @@ class ACContentManager(QMainWindow):
             def draw(_=None, kind=kind, attr=attr, sub=sub, shot=shot):
                 path = self.preview(kind, getattr(self, attr), getattr(self, sub))
                 shot.show_path(path); self.save_state()
-            def pick_variant(name, kind=kind, attr=attr, sub=sub, draw=draw):
+            def pick_variant(_=None, kind=kind, attr=attr, sub=sub, variants=variants, draw=draw):
+                name = variants.currentData() or ""
                 setattr(self, sub, name); self.remember(kind, getattr(self, attr), name); draw()
-            def pick(name, kind=kind, attr=attr, sub=sub, variants=variants, draw=draw):
-                setattr(self, attr, name); keep = self.remembered(kind, name)
+            def pick(_=None, kind=kind, attr=attr, sub=sub, names=names, variants=variants, draw=draw):
+                name = names.currentData() or ""; setattr(self, attr, name); keep = self.remembered(kind, name)
                 options = folders(self.game() / "content/cars" / name / "skins") if kind == "cars" else self.layouts(name)
-                variants.blockSignals(True); variants.clear(); variants.addItems(options)
-                setattr(self, sub, keep if keep in options else options[0] if options else "")
-                if options: variants.setCurrentIndex(options.index(getattr(self, sub)))
+                variants.blockSignals(True); variants.clear(); fill_combo(variants, self.game(), kind, options, name)
+                select(variants, keep); setattr(self, sub, variants.currentData() or "")
                 variants.blockSignals(False); draw()
-            names.currentTextChanged.connect(pick); variants.currentTextChanged.connect(pick_variant)
+            names.currentIndexChanged.connect(pick); variants.currentIndexChanged.connect(pick_variant)
             items = folders(self.game() / "content" / kind)
-            names.blockSignals(True); names.addItems(items)
-            if getattr(self, attr) in items: names.setCurrentIndex(items.index(getattr(self, attr)))
+            names.blockSignals(True); fill_combo(names, self.game(), kind, items); select(names, getattr(self, attr))
             names.blockSignals(False)
-            if items: pick(names.currentText())
+            if items: pick()
             else: draw()
         self.car_tools(box)
 
     def car_tools(self, box):
         tools = card(box, "Car tools (selected car)")
         line = QHBoxLayout(); tools.addLayout(line); line.addWidget(QLabel("Sound from"))
-        donor = QComboBox(); donor.addItems(folders(self.game() / "content/cars")); line.addWidget(donor, 1)
+        donor = QComboBox(); fill_combo(donor, self.game(), "cars", folders(self.game() / "content/cars")); line.addWidget(donor, 1)
         buttons = QHBoxLayout(); tools.addLayout(buttons)
         def done(job):
             QMessageBox.information(self, APP_NAME, job())
-        self.button(buttons, "Change engine sound", lambda: done(lambda: self.swap_sound(self.car, donor.currentText())))
+        self.button(buttons, "Change engine sound", lambda: done(lambda: self.swap_sound(self.car, donor.currentData())))
         self.button(buttons, "Restore sound", lambda: done(lambda: self.restore_sound(self.car)))
         self.button(buttons, "Extract data.acd", lambda: done(lambda: self.extract_acd(self.car)))
 
@@ -825,7 +962,7 @@ class ACContentManager(QMainWindow):
             item.setData(Qt.UserRole + 1, words); item.setSizeHint(QSize(0, 52)); modules.addItem(item)
             line = QWidget(); line.setObjectName("row"); across = QHBoxLayout(line); across.setContentsMargins(10, 4, 8, 4); across.setSpacing(16)
             tick = QCheckBox(); tick.setFixedWidth(30); tick.setEnabled(default is not None)
-            tick.setChecked(default is None or current(name, "BASIC", "ENABLED", default) == "1")
+            tick.setChecked(default is None or is_on(current(name, "BASIC", "ENABLED", default)))
             tick.toggled.connect(lambda on, n=name: keep(n, "BASIC", "ENABLED", "1" if on else "0"))
             title = QLabel(name[:-4].replace("_", " ").upper()); title.setAttribute(Qt.WA_TransparentForMouseEvents)
             across.addWidget(tick); across.addWidget(title, 1); modules.setItemWidget(item, line); ticks[name] = tick
@@ -841,7 +978,7 @@ class ACContentManager(QMainWindow):
                 old = detail.layout().takeAt(0).widget(); old.hide(); old.deleteLater()
             detail.layout().addWidget(page)
             if not name: return
-            defaults, notes = read_ini(base / name), csp_notes(base / name)
+            defaults, notes, comments = read_ini(base / name), csp_notes(base / name), csp_comments(base / name)
             about = next((x for x in defaults.sections() if x == "\u2139"), None)
             head = QLabel(name[:-4].replace("_", " ").upper()); head.setStyleSheet("font-size:22px;font-weight:bold"); form.addRow(head)
             if about:
@@ -852,19 +989,27 @@ class ACContentManager(QMainWindow):
                 title = QLabel(f"<b>{sec.replace('_', ' ').title()}</b>"); form.addRow(title)
                 for key, default in defaults.items(sec):
                     if key.upper().startswith("HINT"): note(form, default or ""); continue
-                    value = current(name, sec, key, default)
+                    value = clean(current(name, sec, key, default))
                     if (sec, key) == ("BASIC", "ENABLED"):
-                        w = QCheckBox("Enabled"); w.setChecked(value == "1")
+                        w = QCheckBox("Enabled"); w.setChecked(is_on(value))
                         def flip(on, n=name):
                             keep(n, "BASIC", "ENABLED", "1" if on else "0")
                             ticks[n].setChecked(on)
                         w.toggled.connect(flip); form.addRow(w); continue
-                    if value in ("0", "1") and "from " not in notes.get((sec, key), "").lower():
-                        w = QCheckBox(); w.setChecked(value == "1"); w.toggled.connect(lambda on, a=sec, b=key: keep(name, a, b, "1" if on else "0"))
+                    label, tip, kind, data = csp_field(comments.get((sec, key)))
+                    if kind == "hidden": continue
+                    def put(v, a=sec, b=key): keep(name, a, b, v)
+                    if kind == "choice":
+                        w = choice_widget(data, value, put)
+                    elif kind == "bool" or (not kind and value in ("0", "1")):
+                        yes, no = data or ("1", "0")
+                        w = QCheckBox(); w.setChecked(value.lower() == yes.lower())
+                        w.toggled.connect(lambda on, f=put, y=yes, n=no: f(y if on else n))
                     else:
-                        w = QLineEdit(value); w.textEdited.connect(lambda t, a=sec, b=key: keep(name, a, b, t))
-                    form.addRow(key.replace("_", " ").capitalize(), w)
-                    if notes.get((sec, key)): note(form, notes[(sec, key)])
+                        w = QLineEdit(value); w.textEdited.connect(put)
+                    form.addRow(label if 0 < len(label) <= 50 else key.replace("_", " ").capitalize(), w)
+                    hint = tip or (notes.get((sec, key), "") if not comments.get((sec, key)) else label if len(label) > 50 else "")
+                    if hint: note(form, hint)
             area = self.stack.currentWidget()
             if isinstance(area, QScrollArea): area.verticalScrollBar().setValue(0)
 
@@ -907,14 +1052,18 @@ class ACContentManager(QMainWindow):
         if not known: raise RuntimeError("Install CSP and set the game folder first.")
         folder = cfg_dir() / "extension"
         groups = {}  # module file -> {(section, key): value}
-        full = [x for x in new.sections() if ":" in x]
+        if clean(new.get("CONFIGURATION", "VERSION", fallback="")) != "1":  # old presets use MODULE/SECTION
+            old_style = {(s.replace("/", ":", 1), k): v for (s, k), v in values.items()}
+            if any("/" in s for s, _ in values): values = old_style
+        full = list(dict.fromkeys(s for s, _ in values if ":" in s))
+        full += [x for x in new.sections() if ":" in x and x not in full]
         if full:  # full preset: sections are named MODULE:SECTION
             listed = new.get("CONFIGURATION", "AFFECTED_SECTIONS", fallback="")
             modules = {x.strip().lower() + ".ini" for x in listed.split(",") if x.strip()}
-            modules |= {x.split(":")[0].lower() + ".ini" for x in full}
+            modules |= {x.split(":")[0].strip().lower() + ".ini" for x in full}
             groups = {known[m].name: {} for m in modules if m in known}
             for (sec, key), value in values.items():
-                module, _, section = sec.partition(":")
+                module, _, section = (part.strip() for part in sec.partition(":"))
                 target = known.get(module.lower() + ".ini")
                 if section and target: groups[target.name][(section, key)] = value
         else:
@@ -1720,6 +1869,7 @@ class ACContentManager(QMainWindow):
 
 
 def main():
+    apply_ui_scale()
     app = QApplication(sys.argv); app.setStyle("Fusion"); font = app.font(); font.setFamilies(["Segoe UI", "Tahoma", "Arial"]); app.setFont(font); app.setStyleSheet(STYLE)
     try: scope_csp_override(False)
     except OSError: pass
