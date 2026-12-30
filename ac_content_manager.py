@@ -261,6 +261,52 @@ def csp_field(comment):
     if pair: return label, tip, "bool", (show(pair.group(1)), show(pair.group(2)))
     return label, tip, "", None
 
+def slider_range(comment, default):
+    """(low, high, step) for a CSP comment like "from 0 to 100, round to 1", else None."""
+    m = re.search(r";\s*from\s+(-?\d+(?:\.\d+)?)\s*([^\s\d,;]*)\s+to\s+(-?\d+(?:\.\d+)?)\s*([^\s\d,;]*)([^;]*)", comment or "", re.I)
+    if not m: return None
+    low, high = float(m.group(1)), float(m.group(3))
+    try: start = float(default)
+    except (TypeError, ValueError): return None
+    if high <= low: return None
+    # a percentage saved as a fraction would be written back 100 times too big: keep the text box
+    if "%" in m.group(2) + m.group(4) and high >= 50 and "." in str(default) and abs(start) <= high / 100: return None
+    r = re.search(r"round to\s+(\d+(?:\.\d+)?)", m.group(5), re.I)
+    if r and float(r.group(1)) > 0: step = float(r.group(1))
+    else: step = 1.0 if high - low > 2 and all(x.is_integer() for x in (low, high, start)) else 0.01
+    return (low, high, step) if (high - low) / step <= 1_000_000 else None
+
+class SettingSlider(QSlider):
+    def wheelEvent(self, event): event.ignore()  # scrolling the page must not change settings
+
+def slider_widget(limits, value, changed):
+    """A slider with a number box; nothing is saved until the person moves or types."""
+    low, high, step = limits
+    places = len(f"{step:.6f}".rstrip("0").split(".")[1])
+    holder = QWidget(); holder.setObjectName("in"); row = QHBoxLayout(holder); row.setContentsMargins(0,0,0,0); row.setSpacing(12)
+    bar = SettingSlider(Qt.Horizontal); bar.setRange(0, round((high - low) / step)); bar.setMinimumHeight(34); bar.setMinimumWidth(180)
+    box = QLineEdit(value); box.setFixedWidth(100)
+    def follow(text):
+        try: position = round((min(max(float(text), low), high) - low) / step)
+        except (ValueError, OverflowError): return
+        bar.blockSignals(True); bar.setValue(position); bar.blockSignals(False)
+    def moved(position):
+        text = f"{low + position * step:.{places}f}"; box.setText(text); changed(text)
+    def typed(text): follow(text); changed(text)
+    follow(value); bar.valueChanged.connect(moved); box.textEdited.connect(typed)
+    row.addWidget(bar, 1); row.addWidget(box)
+    return holder
+
+def check_style():
+    """Stylesheet rule that draws a white tick in ticked boxes (needs a QApplication)."""
+    path = Path(tempfile.gettempdir()) / "ac_manager_check.png"
+    picture = QPixmap(40, 40); picture.fill(Qt.transparent)
+    painter = QPainter(picture); painter.setRenderHint(QPainter.Antialiasing)
+    pen = painter.pen(); pen.setColor(QColor("#ffffff")); pen.setWidthF(6); pen.setCapStyle(Qt.RoundCap); pen.setJoinStyle(Qt.RoundJoin); painter.setPen(pen)
+    shape = QPainterPath(QPointF(8, 21)); shape.lineTo(17, 30); shape.lineTo(32, 11); painter.drawPath(shape); painter.end()
+    picture.save(str(path), "PNG")
+    return f'\nQCheckBox::indicator:checked,QListWidget::indicator:checked{{image:url("{path.as_posix()}")}}'
+
 def choice_widget(choices, value, changed):
     """Selector buttons for a few short choices, a drop-down list for many."""
     known = [v for v, _ in choices]
@@ -538,7 +584,7 @@ class ACContentManager(QMainWindow):
 
     def apply_theme(self):
         shade = QColor(self.accent).darker(330).name()
-        QApplication.instance().setStyleSheet(STYLE.replace("#c62f25", self.accent).replace("#3a1715", shade))
+        QApplication.instance().setStyleSheet(STYLE.replace("#c62f25", self.accent).replace("#3a1715", shade) + check_style())
         self.logo.setText(f"<div align='center'><span style='font-size:44px'><b><i>AC<span style='color:{self.accent}'>//</span></i></b></span><br><b>CONTENT MANAGER</b></div>")
         self.update()
 
@@ -1127,7 +1173,9 @@ class ACContentManager(QMainWindow):
                             w = QCheckBox(); w.setChecked(value.lower() == yes.lower())
                             w.toggled.connect(lambda on, f=put, y=yes, n=no: f(y if on else n))
                         else:
-                            w = QLineEdit(value); w.textEdited.connect(put)
+                            limits = slider_range(comments.get((sec, key)), clean(default or ""))
+                            if limits: w = slider_widget(limits, value, put)
+                            else: w = QLineEdit(value); w.textEdited.connect(put)
                         form.addRow(label if 0 < len(label) <= 50 else key.replace("_", " ").capitalize(), w)
                         hint = tip or (notes.get((sec, key), "") if not comments.get((sec, key)) else label if len(label) > 50 else "")
                         if hint: note(form, hint)
@@ -2008,7 +2056,7 @@ class ACContentManager(QMainWindow):
 
 def main():
     apply_ui_scale()
-    app = QApplication(sys.argv); app.setStyle("Fusion"); font = app.font(); font.setFamilies(["Segoe UI", "Tahoma", "Arial"]); app.setFont(font); app.setStyleSheet(STYLE)
+    app = QApplication(sys.argv); app.setStyle("Fusion"); font = app.font(); font.setFamilies(["Segoe UI", "Tahoma", "Arial"]); app.setFont(font); app.setStyleSheet(STYLE + check_style())
     try: scope_csp_override(False)
     except OSError: pass
     window = ACContentManager(); window.showFullScreen()
