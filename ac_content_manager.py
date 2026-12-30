@@ -1895,6 +1895,26 @@ class ACContentManager(QMainWindow):
             except Exception:
                 return False
 
+    def install_font_fix(self):
+        """Copy the bundled fallback fonts into the game, keeping a copy of any it replaces."""
+        game = self.game()
+        if not (game / "content").is_dir(): raise RuntimeError("Choose your Assetto Corsa game folder first.")
+        homes = [Path(getattr(sys, "_MEIPASS", "") or Path(__file__).resolve().parent), Path(sys.executable).resolve().parent, Path(__file__).resolve().parent]
+        sources = {}
+        for name in self.FIX_FONT_FILES:
+            found = next((h / "fix_package/fonts/system" / Path(name).name for h in homes if (h / "fix_package/fonts/system" / Path(name).name).is_file()), None)
+            if not found: raise RuntimeError(f"{Path(name).name} is missing from this app's fix_package folder. Rebuild the app.")
+            sources[name] = found
+        for name, source in sources.items():
+            target, data = game / name, source.read_bytes()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_file():
+                if target.read_bytes() == data: continue
+                backup = target.with_name(target.name + ".bak")
+                if not backup.exists(): backup.write_bytes(target.read_bytes())
+            target.write_bytes(data)
+        return "Font fix installed."
+
     def install_compatibility_fix(self):
             if not self.ac_root:
                 raise RuntimeError("Set the Assetto Corsa game folder first.")
