@@ -1197,6 +1197,8 @@ class ACContentManager(QMainWindow):
         right.viewport().setAutoFillBackground(False); modules.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel); modules.verticalScrollBar().setSingleStep(24); right.verticalScrollBar().setSingleStep(24)
         QScroller.grabGesture(right.viewport(), QScroller.TouchGesture)
         ticks = {}
+        # modules you can switch come first, "always on" ones last, each group A to Z by the name shown
+        names = sorted(names, key=lambda n: (csp_info(base / n)[0] is None, module_name(base / n).casefold()))
         for name in names:
             item = QListWidgetItem(); item.setData(Qt.UserRole, name); item.setToolTip(name)
             default, words = csp_info(base / name)
@@ -1285,7 +1287,7 @@ class ACContentManager(QMainWindow):
             right.verticalScrollBar().setValue(0)
 
         modules.currentItemChanged.connect(lambda it, _: show(it.data(Qt.UserRole)) if it else None)
-        start = files.currentText()
+        start = getattr(self, "csp_file", "")  # first visit: the top of the list
         if names: modules.setCurrentRow(names.index(start) if start in names else 0)
 
     def reset_csp_settings(self):
