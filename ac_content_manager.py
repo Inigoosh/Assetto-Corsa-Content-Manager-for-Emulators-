@@ -3,6 +3,7 @@ import functools
 from PySide6.QtGui import QImageReader
 from PySide6.QtCore import QRectF, QSize, QUrl
 from PySide6.QtGui import QPainter, QPainterPath, QShortcut, QKeySequence
+import platform, time, traceback
 import base64, configparser, ctypes, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, urllib.request, zipfile
 from pathlib import Path
 if "--session-watcher" in sys.argv[1:]:
@@ -10,7 +11,7 @@ if "--session-watcher" in sys.argv[1:]:
     raise SystemExit(_watch([a for a in sys.argv[1:] if a != "--session-watcher"]))
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QPixmap, QIntValidator, QConicalGradient, QRadialGradient
-from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QObject, QPoint, QPointF, QVariantAnimation
+from PySide6.QtCore import qInstallMessageHandler, QAbstractAnimation, QEasingCurve, QObject, QPoint, QPointF, QVariantAnimation
 import math
 from PySide6.QtWidgets import *
 
@@ -38,7 +39,15 @@ QComboBox QAbstractItemView,QMenu,QToolTip{background:#232a34;color:#e8e8e8;sele
 
 SUBTITLES = {"Home":"","Contents":"Browse installed cars and tracks.","Fix":"Proton and font fixes.",
  "Graphics":"Adjust display, details, effects and mirrors. Type any value.","Controls":"Steering response.","Assists":"Driving aids for your next session.",
- "Audio":"Game audio levels.","Apps":"Installed Lua and Python apps.","CSP":"Install Custom Shaders Patch.","CSP Settings":"Edit, save and import CSP settings."}
+ "Audio":"Game audio levels.","Apps":"Installed Lua and Python apps.","CSP":"Install Custom Shaders Patch.","CSP Settings":"Edit, save and import CSP settings.","Settings":"App options and logs."}
+
+LOG = []
+
+def log(text):
+    LOG.append(f"{time.strftime('%H:%M:%S')} {text}"); del LOG[:-500]
+
+def log_crash(kind, value, trace):
+    log("".join(traceback.format_exception(kind, value, trace))); sys.__excepthook__(kind, value, trace)
 
 def card(parent_layout, title="", stretch=0):
     frame = QFrame(); frame.setObjectName("card"); box = QVBoxLayout(frame); box.setContentsMargins(14,10,14,10)
@@ -77,6 +86,15 @@ def read_ini(path):
     try: c.read(path, encoding="utf-8-sig")
     except (configparser.Error, UnicodeError): pass
     return c
+
+_INI = {}
+
+def read_cached(path):
+    """read_ini that parses a file again only after it changes. Do not modify the result."""
+    try: info = path.stat(); stamp = (info.st_mtime_ns, info.st_size)
+    except OSError: stamp = None
+    if _INI.get(path, (0,))[0] != stamp: _INI[path] = (stamp, read_ini(path))
+    return _INI[path][1]
 
 def scope_csp_override(game_has_csp):
     if os.name != "nt": return
@@ -382,13 +400,13 @@ _CSP_CACHE = {}
 
 def module_name(path):
     """The full name CSP gives a module, such as "Camera: Cockpit (Neck FX)"."""
-    return clean(read_ini(path).get("\u2139", "FULLNAME", fallback="")) or path.stem.replace("_", " ").title()
+    return clean(read_cached(path).get("\u2139", "FULLNAME", fallback="")) or path.stem.replace("_", " ").title()
 
 def csp_info(path):
     """(has a BASIC/ENABLED switch, its default, searchable text) for one CSP config."""
     stamp = path.stat().st_mtime_ns
     if _CSP_CACHE.get(path, (None,))[0] != stamp:
-        data = read_ini(path)
+        data = read_cached(path)
         default = None if always_on(path) else data.get("BASIC", "ENABLED", fallback=None)
         if default is not None: default = "1" if is_on(default) else "0"
         words = [path.stem, path.stem.replace("_", " "), module_name(path)] + [k.replace("_", " ") for sec in data.sections() for k, _ in data.items(sec)]
@@ -577,12 +595,13 @@ class ACContentManager(QMainWindow):
         def side_moved(*_): self.side_width = side.width(); self.later.start(500)
         body.splitterMoved.connect(side_moved)
         top = QHBoxLayout(); right.addLayout(top); titles = QVBoxLayout(); top.addLayout(titles, 1)
+        self.header = QHBoxLayout(); top.addLayout(self.header)
         self.title, self.subtitle = QLabel(), QLabel(); self.title.setStyleSheet("font-size:32px;font-weight:bold"); self.subtitle.setStyleSheet("color:#a9a9b5")
         titles.addWidget(self.title); titles.addWidget(self.subtitle)
-        for text, job in (("+ Import", self.do_import), ("Fix", lambda: self.show_page("Fix")), ("Game Folder", self.choose_folder), ("UI Size", self.choose_ui_size), ("Theme", self.choose_theme), ("Exit", self.close)):
+        for text, job in (("+ Import", self.do_import), ("Fix", lambda: self.show_page("Fix")), ("Exit", self.close)):
             b = QPushButton(text); b.clicked.connect(lambda _=False, j=job: self.guard(j)); top.addWidget(b, 0, Qt.AlignTop)
         self.stack = QStackedWidget(); right.addWidget(self.stack)
-        menu = ["Home", "Contents", "Controls", "Assists", "Graphics", "Audio", "Apps", "CSP", "CSP Settings"]
+        menu = ["Home", "Contents", "Controls", "Assists", "Graphics", "Audio", "Apps", "CSP", "CSP Settings", "Settings"]
         self.names, self.buttons = menu + ["Fix"], {}
         for name in self.names:
             self.stack.addWidget(QWidget())
@@ -680,7 +699,32 @@ class ACContentManager(QMainWindow):
 
     def guard(self, job):  # show errors instead of crashing
         try: return job()
-        except Exception as exc: QMessageBox.warning(self, APP_NAME, str(exc))
+        except Exception as exc: log(traceback.format_exc()); QMessageBox.warning(self, APP_NAME, str(exc))
+
+    def page_settings(self, outer):
+        box = card(outer)
+        for text, job in (("UI Size", self.choose_ui_size), ("Theme", self.choose_theme), ("Game Folder", self.choose_folder), ("Capture logs", self.capture_logs)):
+            self.button(box, text, job)
+
+    def capture_logs(self):
+        parts = [f"{APP_NAME} logs, {time.strftime('%Y-%m-%d %H:%M:%S')}",
+                 f"System: {platform.platform()}", f"Game folder: {self.ac_root or 'not set'}",
+                 f"CSP: {self.csp_status()[1]}", f"UI size: {self.ui_size}", "", "== App messages ==", *(LOG or ["none"])]
+        docs = cfg_dir().parent / "logs"
+        for f in sorted([*docs.glob("*.log"), *docs.glob("*.txt")]):
+            try:
+                with open(f, "rb") as source:
+                    source.seek(max(0, f.stat().st_size - 100_000)); parts += ["", f"== {f.name} ==", source.read().decode("utf-8", "replace")]
+            except OSError as exc: parts.append(f"Could not read {f.name}: {exc}")
+        # Winlator shows the phone's Download folder as drive D:
+        places = [Path("D:/Download"), Path("D:/")] if os.name == "nt" else []
+        for folder in places + [Path.home() / "Downloads"]:
+            if not folder.is_dir(): continue
+            target = folder / "Content Manager Logs.txt"
+            try: target.write_text("\n".join(parts), encoding="utf-8")
+            except OSError: continue
+            QMessageBox.information(self, APP_NAME, f"Logs saved to {target}"); return
+        raise RuntimeError("No Download folder could be written to.")
 
     def game(self):
         return Path(self.ac_root) if self.ac_root else Path("__no_game__")
@@ -701,6 +745,8 @@ class ACContentManager(QMainWindow):
 
     def build_page(self, name):
         display_name.cache_clear()  # mods may have been imported since last time
+        while self.header.count():
+            old = self.header.takeAt(0).widget(); old.hide(); old.deleteLater()
         index = self.names.index(name)
         page = QScrollArea(); page.setWidgetResizable(True); inner = QWidget(); page.setWidget(inner)
         QScroller.grabGesture(page.viewport(), QScroller.TouchGesture)  # swipe to scroll
@@ -1122,9 +1168,9 @@ class ACContentManager(QMainWindow):
             QMessageBox.information(self, APP_NAME, "Exported " + path)
         self.button(bar, "Save CSP settings", save_all, True); self.button(bar, "Import", self.import_csp_settings); self.button(bar, "Export INI", export)
         self.button(bar, "Reset CSP settings", self.reset_csp_settings)
-        saved = QHBoxLayout(); top.addLayout(saved)
+        saved = self.header
         presets = QComboBox(); presets.addItem("Select a preset..."); presets.addItems(self.csp_presets())
-        presets.setCurrentText(getattr(self, "csp_preset", "")); saved.addWidget(presets, 1)
+        presets.setCurrentText(getattr(self, "csp_preset", "")); presets.setMinimumWidth(220); saved.addWidget(presets, 0, Qt.AlignTop)
         def choose_preset(index):
             if index: self.load_csp_preset(presets.itemText(index)); self.show_page("CSP Settings")
         presets.activated.connect(lambda i: self.guard(lambda: choose_preset(i)))
@@ -1135,9 +1181,10 @@ class ACContentManager(QMainWindow):
             for file, values in self.pending.items(): set_ini(mine / file, values)
             self.pending.clear(); self.save_csp_preset(name); self.show_page("CSP Settings")
         self.button(saved, "Save as preset", create_preset)
+        saved.setAlignment(saved.itemAt(saved.count() - 1).widget(), Qt.AlignTop)
         def keep(name, sec, key, value): self.pending.setdefault(name, {})[(sec, key)] = value
         def current(name, sec, key, default):
-            return self.pending.get(name, {}).get((sec, key), read_ini(mine / name).get(sec, key, fallback=default)) or ""
+            return self.pending.get(name, {}).get((sec, key), read_cached(mine / name).get(sec, key, fallback=default)) or ""
         split = QSplitter(Qt.Horizontal); split.setChildrenCollapsible(False); split.setHandleWidth(12); card(outer, stretch=1).addWidget(split)
         modules = QListWidget(); modules.setSpacing(3); modules.setWordWrap(False); QScroller.grabGesture(modules.viewport(), QScroller.TouchGesture)
         column = QWidget(); column.setObjectName("in"); column.setMinimumWidth(260); left = QVBoxLayout(column); left.setContentsMargins(0,0,0,0); split.addWidget(column); search = QLineEdit(); search.setPlaceholderText("Search settings..."); search.setMinimumWidth(0)
@@ -1155,13 +1202,18 @@ class ACContentManager(QMainWindow):
             default, words = csp_info(base / name)
             item.setData(Qt.UserRole + 1, words); item.setSizeHint(QSize(0, 66)); modules.addItem(item)
             line = QWidget(); line.setObjectName("row"); across = QHBoxLayout(line); across.setContentsMargins(6, 0, 8, 0); across.setSpacing(8)
-            tick = TapBox(); tick.setFixedWidth(56); tick.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding); tick.setEnabled(default is not None)
-            tick.setChecked(default is None or is_on(current(name, "BASIC", "ENABLED", default)))
-            tick.toggled.connect(lambda on, n=name: keep(n, "BASIC", "ENABLED", "1" if on else "0"))
-            # keep the switch on the right-hand side in step with this one
-            tick.clicked.connect(lambda _, n=name: QTimer.singleShot(0, lambda: show(n)) if n == self.csp_file else None)
+            if default is None:  # CSP gives this module no working off switch
+                tick = QLabel("always\non"); tick.setAlignment(Qt.AlignCenter); tick.setStyleSheet("color:#8a8a98;font-size:11px")
+                tick.setAttribute(Qt.WA_TransparentForMouseEvents)
+            else:
+                tick = TapBox(); tick.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+                tick.setChecked(is_on(current(name, "BASIC", "ENABLED", default)))
+                tick.toggled.connect(lambda on, n=name: keep(n, "BASIC", "ENABLED", "1" if on else "0"))
+                tick.clicked.connect(lambda _, n=name: QTimer.singleShot(0, lambda: show(n)) if n == self.csp_file else None)
+                ticks[name] = tick
+            tick.setFixedWidth(56)
             title = QLabel(module_name(base / name)); title.setWordWrap(True); title.setMinimumWidth(1); title.setAttribute(Qt.WA_TransparentForMouseEvents)
-            across.addWidget(tick); across.addWidget(title, 1); modules.setItemWidget(item, line); ticks[name] = tick
+            across.addWidget(tick); across.addWidget(title, 1); modules.setItemWidget(item, line)
         modules.setMinimumHeight(260)
 
         def note(form, text):
@@ -1174,7 +1226,7 @@ class ACContentManager(QMainWindow):
                 old = detail.layout().takeAt(0).widget(); old.hide(); old.deleteLater()
             detail.layout().addWidget(page)
             if not name: return
-            defaults, notes, comments = read_ini(base / name), csp_notes(base / name), csp_comments(base / name)
+            defaults, notes, comments = read_cached(base / name), csp_notes(base / name), csp_comments(base / name)
             about = next((x for x in defaults.sections() if x == "\u2139"), None)
             head = QLabel(module_name(base / name)); head.setWordWrap(True); head.setStyleSheet("font-size:22px;font-weight:bold"); form.addRow(head)
             if about:
@@ -1243,6 +1295,17 @@ class ACContentManager(QMainWindow):
         for f in mine.glob("*.ini"): f.unlink()
         for f in mine.glob("state/lua/*/*__settings.ini"): f.replace(f.with_name(f.name + ".bak"))  # script settings
         self.pending.clear(); self.csp_preset = ""; self.show_page("CSP Settings")
+
+    def warm_up(self):
+        """Read the CSP files a few at a time after start, so CSP Settings opens sooner."""
+        waiting = sorted((self.game() / "extension/config").glob("*.ini"))
+        def step():
+            for path in waiting[:4]:
+                try: csp_info(path)
+                except OSError: pass
+            del waiting[:4]
+            if waiting: QTimer.singleShot(30, step)
+        QTimer.singleShot(400, step)
 
     def csp_presets(self):
         return folders(cfg_dir() / "csp_presets")
@@ -2104,11 +2167,13 @@ class ACContentManager(QMainWindow):
 
 
 def main():
+    sys.excepthook = log_crash; qInstallMessageHandler(lambda mode, context, message: log(message))
     apply_ui_scale()
     app = QApplication(sys.argv); app.setStyle("Fusion"); font = app.font(); font.setFamilies(["Segoe UI", "Tahoma", "Arial"]); app.setFont(font); app.setStyleSheet(STYLE + check_style()); glider = SmoothWheel(app); app.installEventFilter(glider)
     try: scope_csp_override(False)
     except OSError: pass
     window = ACContentManager(); window.showFullScreen()
+    window.warm_up()
     QShortcut(QKeySequence("F11"), window, lambda: window.showNormal() if window.isFullScreen() else window.showFullScreen())
     return app.exec()
 
