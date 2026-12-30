@@ -10,7 +10,7 @@ if "--session-watcher" in sys.argv[1:]:
     raise SystemExit(_watch([a for a in sys.argv[1:] if a != "--session-watcher"]))
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QPixmap, QIntValidator, QConicalGradient, QRadialGradient
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QObject, QPoint, QPointF, QVariantAnimation
 import math
 from PySide6.QtWidgets import *
 
@@ -29,7 +29,7 @@ QListWidget::item{padding:8px 6px} QListWidget::indicator{width:18px;height:18px
 QListWidget::indicator:checked{background:#c62f25;border-color:#ffffff} QListWidget::indicator:disabled{background:#4a4a55;border-color:#6a6a78} QListWidget::item:selected{background:#c62f25}
 QSlider{background:transparent} QSlider::groove:horizontal{height:6px;background:rgba(255,255,255,40);border-radius:3px}
 QSlider::sub-page:horizontal{background:#c62f25} QSlider::handle:horizontal{background:#fff;width:18px;height:18px;margin:-6px 0;border-radius:9px}
-QScrollArea{border:0} QWidget#row,QWidget#row QCheckBox,QWidget#row QLabel{background:transparent}  QTabWidget::pane{border:0} QTabBar{background:transparent}
+QScrollArea{border:0} QSplitter::handle:horizontal{background:rgba(255,255,255,45);margin:0 4px;border-radius:2px} QWidget#row,QWidget#row QCheckBox,QWidget#row QLabel{background:transparent}  QTabWidget::pane{border:0} QTabBar{background:transparent}
 QTabBar::tab{background:rgba(255,255,255,18);border:1px solid rgba(255,255,255,40);border-radius:10px;padding:10px 22px;margin:0 6px 10px 0} QTabBar::tab:selected{background:#c62f25;border-color:#c62f25;font-weight:bold}
 QCheckBox::indicator{width:20px;height:20px;border:2px solid #6a6a78;border-radius:5px} QCheckBox::indicator:checked{background:#c62f25;border-color:#ffffff} QScrollBar:vertical{background:transparent;width:18px} QScrollBar::handle:vertical{background:rgba(255,255,255,40);border-radius:5px;min-height:30px}
 QScrollBar::add-line,QScrollBar::sub-line{height:0}
@@ -307,6 +307,28 @@ def check_style():
     picture.save(str(path), "PNG")
     return f'\nQCheckBox::indicator:checked,QListWidget::indicator:checked{{image:url("{path.as_posix()}")}}'
 
+class TapBox(QCheckBox):
+    """A tick box that reacts to a tap anywhere in its area, not only on the small square."""
+    def hitButton(self, pos): return self.rect().contains(pos)
+
+class SmoothWheel(QObject):
+    """Glide to the new position instead of jumping when a list or page is scrolled."""
+    def eventFilter(self, target, event):
+        if event.type() != QEvent.Wheel or event.modifiers(): return False
+        area = target.parent()
+        if not isinstance(area, QAbstractScrollArea) or target is not area.viewport(): return False
+        bar = area.verticalScrollBar(); delta = event.angleDelta().y()
+        if not delta or bar.maximum() <= bar.minimum(): return False
+        glide = getattr(bar, "glide", None)
+        if glide is None:
+            glide = bar.glide = QVariantAnimation(bar); glide.setDuration(180); glide.setEasingCurve(QEasingCurve.OutCubic)
+            glide.valueChanged.connect(bar.setValue); bar.sliderPressed.connect(glide.stop)
+        running = glide.state() == QAbstractAnimation.Running
+        goal = (glide.endValue() if running else bar.value()) - round(delta * 0.75)
+        goal = max(bar.minimum(), min(bar.maximum(), goal))
+        glide.stop(); glide.setStartValue(bar.value()); glide.setEndValue(goal); glide.start()
+        return True
+
 def choice_widget(choices, value, changed):
     """Selector buttons for a few short choices, a drop-down list for many."""
     known = [v for v, _ in choices]
@@ -358,6 +380,10 @@ def always_on(path):
 
 _CSP_CACHE = {}
 
+def module_name(path):
+    """The full name CSP gives a module, such as "Camera: Cockpit (Neck FX)"."""
+    return clean(read_ini(path).get("\u2139", "FULLNAME", fallback="")) or path.stem.replace("_", " ").title()
+
 def csp_info(path):
     """(has a BASIC/ENABLED switch, its default, searchable text) for one CSP config."""
     stamp = path.stat().st_mtime_ns
@@ -365,7 +391,7 @@ def csp_info(path):
         data = read_ini(path)
         default = None if always_on(path) else data.get("BASIC", "ENABLED", fallback=None)
         if default is not None: default = "1" if is_on(default) else "0"
-        words = [path.stem, path.stem.replace("_", " ")] + [k.replace("_", " ") for sec in data.sections() for k, _ in data.items(sec)]
+        words = [path.stem, path.stem.replace("_", " "), module_name(path)] + [k.replace("_", " ") for sec in data.sections() for k, _ in data.items(sec)]
         _CSP_CACHE[path] = (stamp, default, " ".join(words).lower())
     return _CSP_CACHE[path][1:]
 
@@ -531,6 +557,8 @@ class ACContentManager(QMainWindow):
         try: kept = json.loads(self.saved.read_text())
         except Exception: kept = {}
         self.ac_root, self.ui_size = kept.get("root", ""), kept.get("ui_size", "Auto")
+        self.side_width, self.list_width = int(kept.get("side_width", 230)), int(kept.get("list_width", 390))
+        self.later = QTimer(self); self.later.setSingleShot(True); self.later.timeout.connect(self.save_state)  # save once dragging stops
         self.resize(1280, 900); self.car = self.track = self.skin = self.layout = self.weather = ""; self.mode, self.hour, self.opponents = "Practice", 13.0, 5
         self.grip, self.air, self.road, self.spawn = 100, 26, 32, ""
         for key in ("car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn"):
@@ -541,10 +569,13 @@ class ACContentManager(QMainWindow):
         self.accent, self.wallpaper = str(kept.get("accent", "#c62f25")), str(kept.get("wallpaper", ""))
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", self.accent): self.accent = "#c62f25"
         self.backdrop, self.backdrop_ready = QPixmap(self.wallpaper) if self.wallpaper else QPixmap(), None
-        body = QWidget(); self.setCentralWidget(body); row = QHBoxLayout(body); row.setContentsMargins(0,0,0,0)
-        side = QFrame(); side.setObjectName("side"); side.setFixedWidth(230); row.addWidget(side); nav = QVBoxLayout(side)
+        body = QSplitter(Qt.Horizontal); self.setCentralWidget(body); body.setChildrenCollapsible(False); body.setHandleWidth(12)
+        side = QFrame(); side.setObjectName("side"); side.setMinimumWidth(200); side.setMaximumWidth(420); body.addWidget(side); nav = QVBoxLayout(side)
         self.logo = logo = QLabel("<div align='center'><span style='font-size:44px'><b><i>AC<span style='color:#c62f25'>//</span></i></b></span><br><b>CONTENT MANAGER</b></div>"); nav.addWidget(logo); nav.addSpacing(18)
-        right = QVBoxLayout(); right.setContentsMargins(22,16,22,16); row.addLayout(right, 1)
+        panel = QWidget(); right = QVBoxLayout(panel); right.setContentsMargins(22,16,22,16); body.addWidget(panel)
+        body.setStretchFactor(1, 1); body.setSizes([self.side_width, 1280 - self.side_width])
+        def side_moved(*_): self.side_width = side.width(); self.later.start(500)
+        body.splitterMoved.connect(side_moved)
         top = QHBoxLayout(); right.addLayout(top); titles = QVBoxLayout(); top.addLayout(titles, 1)
         self.title, self.subtitle = QLabel(), QLabel(); self.title.setStyleSheet("font-size:32px;font-weight:bold"); self.subtitle.setStyleSheet("color:#a9a9b5")
         titles.addWidget(self.title); titles.addWidget(self.subtitle)
@@ -564,6 +595,7 @@ class ACContentManager(QMainWindow):
         keys = ("car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn", "skins", "track_layouts")
         data = {key: getattr(self, key) for key in keys}
         data["root"], data["ui_size"] = self.ac_root, self.ui_size
+        data["side_width"], data["list_width"] = self.side_width, self.list_width
         data["accent"], data["wallpaper"] = self.accent, self.wallpaper
         try:  # write a temp file first, so a killed app cannot leave a half-written save
             temp = self.saved.with_name(self.saved.name + ".tmp")
@@ -592,10 +624,12 @@ class ACContentManager(QMainWindow):
         super().paintEvent(event)
         if self.backdrop.isNull(): return
         if self.backdrop_ready is None or self.backdrop_ready[0] != self.size():
-            self.backdrop_ready = (self.size(), self.backdrop.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
-        picture = self.backdrop_ready[1]; paint = QPainter(self)
-        paint.drawPixmap((self.width() - picture.width()) // 2, (self.height() - picture.height()) // 2, picture)
-        paint.fillRect(self.rect(), QColor(8, 10, 14, 150))  # dim it so text stays readable
+            ready = self.backdrop.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            dim = QPainter(ready); dim.fillRect(ready.rect(), QColor(8, 10, 14, 150)); dim.end()  # keeps text readable
+            self.backdrop_ready = (self.size(), ready)
+        picture = self.backdrop_ready[1]; area = event.rect()
+        offset = QPoint((self.width() - picture.width()) // 2, (self.height() - picture.height()) // 2)
+        QPainter(self).drawPixmap(area, picture, area.translated(-offset))
 
     def set_wallpaper(self, path):
         picture = QPixmap(path) if path else QPixmap()
@@ -1086,7 +1120,8 @@ class ACContentManager(QMainWindow):
                 merged.set(sec, key, value)
             with open(path, "w", encoding="utf-8") as out: merged.write(out, space_around_delimiters=False)
             QMessageBox.information(self, APP_NAME, "Exported " + path)
-        self.button(bar, "Save CSP settings", save_all, True); self.button(bar, "Import ZIP / INI", self.import_csp_settings); self.button(bar, "Export INI", export)
+        self.button(bar, "Save CSP settings", save_all, True); self.button(bar, "Import", self.import_csp_settings); self.button(bar, "Export INI", export)
+        self.button(bar, "Reset CSP settings", self.reset_csp_settings)
         saved = QHBoxLayout(); top.addLayout(saved)
         presets = QComboBox(); presets.addItem("Select a preset..."); presets.addItems(self.csp_presets())
         presets.setCurrentText(getattr(self, "csp_preset", "")); saved.addWidget(presets, 1)
@@ -1103,27 +1138,34 @@ class ACContentManager(QMainWindow):
         def keep(name, sec, key, value): self.pending.setdefault(name, {})[(sec, key)] = value
         def current(name, sec, key, default):
             return self.pending.get(name, {}).get((sec, key), read_ini(mine / name).get(sec, key, fallback=default)) or ""
-        split = QHBoxLayout(); card(outer).addLayout(split)
-        modules = QListWidget(); modules.setFixedWidth(390); modules.setSpacing(3); modules.setWordWrap(False); QScroller.grabGesture(modules.viewport(), QScroller.TouchGesture)
-        left = QVBoxLayout(); split.addLayout(left); search = QLineEdit(); search.setPlaceholderText("Search settings..."); search.setFixedWidth(390)
-        left.addWidget(search); left.addWidget(modules); left.addStretch(); split.setAlignment(left, Qt.AlignTop)
+        split = QSplitter(Qt.Horizontal); split.setChildrenCollapsible(False); split.setHandleWidth(12); card(outer, stretch=1).addWidget(split)
+        modules = QListWidget(); modules.setSpacing(3); modules.setWordWrap(False); QScroller.grabGesture(modules.viewport(), QScroller.TouchGesture)
+        column = QWidget(); column.setObjectName("in"); column.setMinimumWidth(260); left = QVBoxLayout(column); left.setContentsMargins(0,0,0,0); split.addWidget(column); search = QLineEdit(); search.setPlaceholderText("Search settings..."); search.setMinimumWidth(0)
+        left.addWidget(search); left.addWidget(modules, 1)
         search.textChanged.connect(lambda t: [modules.item(i).setHidden(t.strip().lower() not in modules.item(i).data(Qt.UserRole + 1)) for i in range(modules.count())])
-        detail = QWidget(); detail.setObjectName("in"); QVBoxLayout(detail).setContentsMargins(0,0,0,0); split.addWidget(detail, 1, Qt.AlignTop)
+        detail = QWidget(); detail.setObjectName("in"); QVBoxLayout(detail).setContentsMargins(0,0,0,0); right = QScrollArea(); right.setWidgetResizable(True); right.setWidget(detail); right.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); split.addWidget(right); right.setMinimumWidth(320)
+        split.setStretchFactor(1, 1); split.setSizes([self.list_width, 1600])
+        def list_moved(*_): self.list_width = column.width(); self.later.start(500)
+        split.splitterMoved.connect(list_moved)
+        right.viewport().setAutoFillBackground(False); modules.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel); modules.verticalScrollBar().setSingleStep(24); right.verticalScrollBar().setSingleStep(24)
+        QScroller.grabGesture(right.viewport(), QScroller.TouchGesture)
         ticks = {}
         for name in names:
             item = QListWidgetItem(); item.setData(Qt.UserRole, name); item.setToolTip(name)
             default, words = csp_info(base / name)
-            item.setData(Qt.UserRole + 1, words); item.setSizeHint(QSize(0, 52)); modules.addItem(item)
-            line = QWidget(); line.setObjectName("row"); across = QHBoxLayout(line); across.setContentsMargins(10, 4, 8, 4); across.setSpacing(16)
-            tick = QCheckBox(); tick.setFixedWidth(30); tick.setEnabled(default is not None)
+            item.setData(Qt.UserRole + 1, words); item.setSizeHint(QSize(0, 66)); modules.addItem(item)
+            line = QWidget(); line.setObjectName("row"); across = QHBoxLayout(line); across.setContentsMargins(6, 0, 8, 0); across.setSpacing(8)
+            tick = TapBox(); tick.setFixedWidth(56); tick.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding); tick.setEnabled(default is not None)
             tick.setChecked(default is None or is_on(current(name, "BASIC", "ENABLED", default)))
             tick.toggled.connect(lambda on, n=name: keep(n, "BASIC", "ENABLED", "1" if on else "0"))
-            title = QLabel(name[:-4].replace("_", " ").upper()); title.setAttribute(Qt.WA_TransparentForMouseEvents)
+            # keep the switch on the right-hand side in step with this one
+            tick.clicked.connect(lambda _, n=name: QTimer.singleShot(0, lambda: show(n)) if n == self.csp_file else None)
+            title = QLabel(module_name(base / name)); title.setWordWrap(True); title.setMinimumWidth(1); title.setAttribute(Qt.WA_TransparentForMouseEvents)
             across.addWidget(tick); across.addWidget(title, 1); modules.setItemWidget(item, line); ticks[name] = tick
-        modules.setFixedHeight(520)
+        modules.setMinimumHeight(260)
 
         def note(form, text):
-            label = QLabel(text); label.setWordWrap(True); label.setTextFormat(Qt.PlainText); label.setStyleSheet("color:#a9a9b5;font-size:13px"); form.addRow(label)
+            label = QLabel(text.replace("/", "/\u200b").replace("%", "%\u200b")); label.setMinimumWidth(1); label.setWordWrap(True); label.setTextFormat(Qt.PlainText); label.setStyleSheet("color:#a9a9b5;font-size:13px"); form.addRow(label)
 
         def show(name):
             self.csp_file = name; files.setCurrentText(name); module = name
@@ -1134,7 +1176,7 @@ class ACContentManager(QMainWindow):
             if not name: return
             defaults, notes, comments = read_ini(base / name), csp_notes(base / name), csp_comments(base / name)
             about = next((x for x in defaults.sections() if x == "\u2139"), None)
-            head = QLabel(name[:-4].replace("_", " ").upper()); head.setStyleSheet("font-size:22px;font-weight:bold"); form.addRow(head)
+            head = QLabel(module_name(base / name)); head.setWordWrap(True); head.setStyleSheet("font-size:22px;font-weight:bold"); form.addRow(head)
             if about:
                 for key in ("FULLNAME", "SHORT_DESCRIPTION", "DESCRIPTION"):
                     if defaults.get(about, key, fallback=None): note(form, defaults.get(about, key))
@@ -1188,12 +1230,19 @@ class ACContentManager(QMainWindow):
                 if folder and script and schema.is_file():
                     rows(target.removeprefix("extension/").replace("{0}", script), read_ini(schema), csp_notes(schema), csp_comments(schema))
             rows(module, defaults, notes, comments)
-            area = self.stack.currentWidget()
-            if isinstance(area, QScrollArea): area.verticalScrollBar().setValue(0)
+            right.verticalScrollBar().setValue(0)
 
         modules.currentItemChanged.connect(lambda it, _: show(it.data(Qt.UserRole)) if it else None)
         start = files.currentText()
         if names: modules.setCurrentRow(names.index(start) if start in names else 0)
+
+    def reset_csp_settings(self):
+        if QMessageBox.question(self, APP_NAME, "Reset all CSP settings to default? Your saved settings are kept as the preset \"Before reset\".") != QMessageBox.Yes: return
+        self.save_csp_preset("Before reset")
+        mine = cfg_dir() / "extension"
+        for f in mine.glob("*.ini"): f.unlink()
+        for f in mine.glob("state/lua/*/*__settings.ini"): f.replace(f.with_name(f.name + ".bak"))  # script settings
+        self.pending.clear(); self.csp_preset = ""; self.show_page("CSP Settings")
 
     def csp_presets(self):
         return folders(cfg_dir() / "csp_presets")
@@ -2056,7 +2105,7 @@ class ACContentManager(QMainWindow):
 
 def main():
     apply_ui_scale()
-    app = QApplication(sys.argv); app.setStyle("Fusion"); font = app.font(); font.setFamilies(["Segoe UI", "Tahoma", "Arial"]); app.setFont(font); app.setStyleSheet(STYLE + check_style())
+    app = QApplication(sys.argv); app.setStyle("Fusion"); font = app.font(); font.setFamilies(["Segoe UI", "Tahoma", "Arial"]); app.setFont(font); app.setStyleSheet(STYLE + check_style()); glider = SmoothWheel(app); app.installEventFilter(glider)
     try: scope_csp_override(False)
     except OSError: pass
     window = ACContentManager(); window.showFullScreen()
