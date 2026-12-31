@@ -1,4 +1,8 @@
 from __future__ import annotations
+import sys
+if "--session-watcher" in sys.argv[1:]:
+    from session_watcher import main as _watch
+    raise SystemExit(_watch([a for a in sys.argv[1:] if a != "--session-watcher"]))
 import functools
 from PySide6.QtGui import QImageReader
 from PySide6.QtCore import QRectF, QSize, QUrl
@@ -6,9 +10,6 @@ from PySide6.QtGui import QPainter, QPainterPath, QShortcut, QKeySequence
 import platform, time, traceback
 import base64, configparser, ctypes, io, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, urllib.request, zipfile
 from pathlib import Path
-if "--session-watcher" in sys.argv[1:]:
-    from session_watcher import main as _watch
-    raise SystemExit(_watch([a for a in sys.argv[1:] if a != "--session-watcher"]))
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QPixmap, QIntValidator, QConicalGradient, QRadialGradient
 from PySide6.QtCore import qInstallMessageHandler, QAbstractAnimation, QEasingCurve, QObject, QPoint, QPointF, QVariantAnimation
@@ -346,6 +347,13 @@ class SmoothWheel(QObject):
         goal = max(bar.minimum(), min(bar.maximum(), goal))
         glide.stop(); glide.setStartValue(bar.value()); glide.setEndValue(goal); glide.start()
         return True
+
+class AssistChoice(QComboBox):
+    """A drop-down that reports its position the way a number box does."""
+    def __init__(self, names, value):
+        super().__init__(); self.addItems(names); self.setMinimumWidth(200)
+        self.setCurrentIndex(max(0, min(len(names) - 1, int(value))))
+    def value(self): return self.currentIndex()
 
 def choice_widget(choices, value, changed):
     """Selector buttons for a few short choices, a drop-down list for many."""
@@ -803,7 +811,13 @@ class ACContentManager(QMainWindow):
             slider.valueChanged.connect(lambda v, s=spin, k=scale: s.setValue(v / k if k > 1 else v))
             spin.valueChanged.connect(lambda v, s=slider, k=scale: (s.blockSignals(True), s.setValue(int(round(v * k))), s.blockSignals(False)))
             slider.setMinimumWidth(200)
-            for col, w in enumerate((QLabel(label), slider, spin)): grid.addWidget(w, r, col)
+            if file == "assists.ini":
+                if hi <= 2:
+                    spin = AssistChoice(["Off", "Factory", "On"] if hi == 2 else ["Off", "On"], value)
+                    if key == "ABS": label = "ABS"
+                grid.addWidget(QLabel(label), r, 0); grid.addWidget(spin, r, 1, Qt.AlignLeft)
+            else:
+                for col, w in enumerate((QLabel(label), slider, spin)): grid.addWidget(w, r, col)
             fields.append((file, sec, key, spin, spin.value()))
         grid.setColumnStretch(1, 1)
         def apply():
@@ -1059,15 +1073,18 @@ class ACContentManager(QMainWindow):
             for key, value in (("MODEL", car), ("SKIN", self.skin), ("AI_LEVEL", 90), ("DRIVER_NAME", f"AI {n}")): values[(f"CAR_{n}", key)] = value
         if self.weather: values[("WEATHER", "NAME")] = self.weather
         set_ini(cfg_dir() / "race.ini", values)
+        for name, changes in getattr(self, "pending", {}).items(): set_ini(cfg_dir() / "extension" / name, changes)
+        getattr(self, "pending", {}).clear()
         if not (game / "steam_appid.txt").exists(): (game / "steam_appid.txt").write_text("244210")
         scope_csp_override((game / "dwrite.dll").is_file())
         env = dict(os.environ)  # only the game gets the CSP override
         if (game / "dwrite.dll").is_file(): env["WINEDLLOVERRIDES"] = "dwrite=n,b"
-        process = subprocess.Popen([str(game / "acs.exe")], cwd=str(game), env=env)
-        if getattr(sys, "frozen", False):
+        if getattr(sys, "frozen", False):  # close first, then the small helper starts the game with the memory freed
             me = str(Path(sys.executable).resolve())
-            subprocess.Popen([me, "--session-watcher", "--pid", str(process.pid), "--manager", me], creationflags=0x08000208, close_fds=True)
+            subprocess.Popen([me, "--session-watcher", "--pid", str(os.getpid()), "--manager", me, "--game", str(game)], creationflags=0x08000208, close_fds=True)
             QApplication.quit()
+            return
+        subprocess.Popen([str(game / "acs.exe")], cwd=str(game), env=env)
 
     def page_apps(self, box):
         apps, ini = self.game() / "apps", cfg_dir() / "python.ini"
@@ -1251,7 +1268,8 @@ class ACContentManager(QMainWindow):
                                 ticks[n].setChecked(on)
                             w.toggled.connect(flip); form.addRow(w); continue
                         label, tip, kind, data = csp_field(comments.get((sec, key)))
-                        if kind == "hidden": continue
+                        if kind == "hidden":
+                            kind, tip = "", "Hidden by CSP, may do nothing in game. " + tip
                         def put(v, a=sec, b=key): keep(name, a, b, v)
                         folder = script_dir(comments.get((sec, key)))
                         if folder:
