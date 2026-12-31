@@ -27,7 +27,7 @@ QPushButton#nav:checked,QPushButton#blue{background:#c62f25;border:0;font-weight
 QPushButton#launch{background:#c62f25;font-size:20px;font-weight:bold;padding:11px}
 QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QListWidget{background:rgba(255,255,255,18);border:1px solid rgba(255,255,255,40);border-radius:10px;padding:7px}
 QLineEdit:focus,QSpinBox:focus,QDoubleSpinBox:focus{border-color:#c62f25}
-QListWidget::item{padding:8px 6px} QListWidget::indicator{width:18px;height:18px;margin-right:10px;border:2px solid #8a8a98;border-radius:4px;background:transparent}
+QListWidget::item{padding:8px 6px} QFrame#opt{background:rgba(255,255,255,18);border-radius:10px} QListWidget#mods::item{background:rgba(255,255,255,18);border-radius:10px} QListWidget#mods::item:selected{background:#c62f25} QListWidget::indicator{width:18px;height:18px;margin-right:10px;border:2px solid #8a8a98;border-radius:4px;background:transparent}
 QListWidget::indicator:checked{background:#c62f25;border-color:#ffffff} QListWidget::indicator:disabled{background:#4a4a55;border-color:#6a6a78} QListWidget::item:selected{background:#c62f25}
 QSlider{background:transparent} QSlider::groove:horizontal{height:6px;background:rgba(255,255,255,40);border-radius:3px}
 QSlider::sub-page:horizontal{background:#c62f25} QSlider::handle:horizontal{background:#fff;width:18px;height:18px;margin:-6px 0;border-radius:9px}
@@ -81,11 +81,18 @@ PAGES = {
 def cfg_dir():
     return Path.home() / "Documents" / "Assetto Corsa" / "cfg"
 
+def ini_text(path):
+    data = path.read_bytes()
+    return data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
+
 def read_ini(path):
-    c = configparser.ConfigParser(strict=False, interpolation=None, allow_no_value=True, inline_comment_prefixes=(";",))
+    c = configparser.ConfigParser(strict=False, interpolation=None, allow_no_value=True, delimiters=("=",), inline_comment_prefixes=(";",))
     c.optionxform = str
-    try: c.read(path, encoding="utf-8-sig")
-    except (configparser.Error, UnicodeError): pass
+    try:  # indented lines must not swallow the next setting, and text above the first section is ignored
+        lines = [x.strip() for x in ini_text(path).splitlines()]
+        start = next((i for i, x in enumerate(lines) if x.startswith("[")), len(lines))
+        c.read_string("\n".join(lines[start:]))
+    except (OSError, configparser.Error): pass
     return c
 
 _INI = {}
@@ -149,43 +156,42 @@ def repair_controls(game):
 def set_ini(path, values):  # values: {(section, key): text}; other lines stay as they are
     if path.name == "controls.ini" and not controls_complete(path):
         raise RuntimeError("controls.ini is missing or incomplete. Tap Fix, then Fix controls.ini.")
-    c = read_ini(path)
+    try: lines = ini_text(path).splitlines()
+    except FileNotFoundError: lines = []
+    have = read_ini(path)
+    def put(sec, key, val):  # change one line in place, so comments and order survive
+        section, end, found = None, None, False
+        for i, line in enumerate(lines):
+            t = line.strip()
+            if t.startswith("["):
+                section = t[1:].split("]", 1)[0]
+                if section == sec: end = i + 1
+            elif section == sec:
+                if t: end = i + 1
+                if not t.startswith(";") and "=" in t and t.split("=", 1)[0].strip() == key:
+                    note = t.split("=", 1)[1].partition(";")[2]
+                    lines[i] = f"{key}={val}" + (f" ;{note}" if note else "")
+                    found = True
+        if found: return
+        if end is None: lines.extend([f"[{sec}]", f"{key}={val}"])
+        else: lines.insert(end, f"{key}={val}")
     for (sec, key), val in values.items():
-        if not c.has_section(sec): c.add_section(sec)
         if path.name == "controls.ini" and key == "KEY":
             for other in ("JOY", "BUTTON"):
-                if not c.has_option(sec, other): c.set(sec, other, "-1")
-        c.set(sec, key, str(val))
+                if not have.has_option(sec, other): put(sec, other, "-1")
+        put(sec, key, str(val))
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() and not Path(str(path) + ".bak").exists(): shutil.copy2(path, str(path) + ".bak")
-    with open(path, "w", encoding="utf-8") as out: c.write(out, space_around_delimiters=False)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-def folders(path):
-    return sorted(p.name for p in path.iterdir() if p.is_dir()) if path.is_dir() else []
-
-KEY_NAMES = {8:"Backspace",9:"Tab",13:"Enter",16:"Shift",17:"Ctrl",18:"Alt",32:"Space",33:"Page Up",34:"Page Down",35:"End",36:"Home",45:"Insert",46:"Delete",160:"Left Shift",161:"Right Shift",162:"Left Ctrl",163:"Right Ctrl",**{112+i:f"F{i+1}" for i in range(12)},**{96+i:f"Num {i}" for i in range(10)},37:"Left",38:"Up",39:"Right",40:"Down"}
-
-
-def _o(*pairs): return [(str(a), str(b)) for a, b in pairs]
-V, G = "video.ini", "graphics.ini"
-# tab -> (file, section, key, label, type, default, extra)
-GFX = {
- "Display": [(V,"VIDEO","FULLSCREEN","Full screen","c",1,None),(V,"VIDEO","VSYNC","V-Sync","c",0,None),(V,"VIDEO","TRIPLE_BUFFER","Triple buffering","c",0,None)],
- "Quality": [(V,"VIDEO","AASAMPLES","MSAA","o",2,_o(("Off",1),("2x",2),("4x",4),("8x",8))),(V,"VIDEO","ANISOTROPIC","Anisotropic","o",8,_o(("Off",0),("2x",2),("4x",4),("8x",8),("16x",16))),
-  (V,"VIDEO","SHADOW_MAP_SIZE","Shadows","o",1024,_o(("Off",-1),("512",512),("1024",1024),("2048",2048),("4096",4096))),(V,"ASSETTOCORSA","WORLD_DETAIL","World detail","s",2,(0,5)),
-  (V,"ASSETTOCORSA","RENDER_DISTANCE","Render distance (m)","s",5000,(0,1000000)),(V,"EFFECTS","FXAA","FXAA","c",0,None),(V,"EFFECTS","SMOKE","Smoke","s",1,(0,5)),
-  (V,"EFFECTS","MOTION_BLUR","Motion blur","s",0,(0,12)),(V,"SATURATION","LEVEL","Saturation","s",100,(0,200))],
- "Post-processing": [(V,"POST_PROCESS","ENABLED","Enable post-processing","c",0,None),(V,"POST_PROCESS","QUALITY","Quality","s",0,(0,5)),(V,"POST_PROCESS","GLARE","Glare","s",0,(0,5)),
-  (V,"POST_PROCESS","DOF","Depth of field","s",0,(0,5)),(V,"POST_PROCESS","RAYS_OF_GOD","Rays of god","c",0,None),(V,"POST_PROCESS","HEAT_SHIMMER","Heat shimmer","c",0,None)],
- "Reflections": [(V,"MIRROR","HQ","HQ mirrors","c",0,None),(V,"MIRROR","SIZE","Mirrors","o",256,_o(("Off",0),("256",256),("512",512),("1024",1024))),
-  (V,"CUBEMAP","SIZE","Reflection resolution","o",512,_o(("Off",0),("256",256),("512",512),("1024",1024),("2048",2048))),(V,"CUBEMAP","FACES_PER_FRAME","Cubemap faces per frame","s",1,(0,6)),
-  (V,"CUBEMAP","FARPLANE","Cubemap farplane (m)","s",300,(0,5000))],
- "In-car": [(V,"ASSETTOCORSA","HIDE_ARMS","Hide arms","c",0,None),(V,"ASSETTOCORSA","HIDE_STEER","Hide steering wheel","c",0,None),(V,"ASSETTOCORSA","LOCK_STEER","Lock steering animation","c",0,None)],
- "Advanced": [(G,"DX11","MAXIMUM_FRAME_LATENCY","Max frame latency (0 = auto)","s",0,(0,6)),(G,"DX11","SKYBOX_REFLECTION_GAIN","Skybox reflection (1 = 100%)","s",1.0,(0.0,3.0)),
-  (G,"DX11","MIP_LOD_BIAS","Mip LOD bias","s",0.0,(-4.0,0.0))],
-}
-SIZE_SPECS = [(V,"VIDEO","WIDTH","Width","t",1280,None),(V,"VIDEO","HEIGHT","Height","t",720,None),(V,"VIDEO","REFRESH","Refresh","t",60,None)]
-ALL_GFX = SIZE_SPECS + [x for rows in GFX.values() for x in rows] + [(V,"POST_PROCESS","FILTER","PP filter","o","default",None)]
+def drop_extra_sessions(path):  # CAR_1 and up, SESSION_1 and up
+    if not path.exists(): return
+    shutil.copy2(path, str(path) + ".before_launch")
+    kept, skip = [], False
+    for line in ini_text(path).splitlines():
+        if line.strip().startswith("["): skip = bool(re.match(r"\[(CAR|SESSION)_[1-9]\d*\]", line.strip()))
+        if not skip: kept.append(line)
+    path.write_text("\n".join(kept) + "\n", encoding="utf-8")
 
 def clean(value):
     """An ini value without its trailing ; comment."""
@@ -585,15 +591,20 @@ class ACContentManager(QMainWindow):
         self.ac_root, self.ui_size = kept.get("root", ""), kept.get("ui_size", "Auto")
         self.side_width, self.list_width = int(kept.get("side_width", 230)), int(kept.get("list_width", 390))
         self.later = QTimer(self); self.later.setSingleShot(True); self.later.timeout.connect(self.save_state)  # save once dragging stops
+        self.pending = {}; self.csp_later = QTimer(self); self.csp_later.setSingleShot(True)
+        self.csp_later.timeout.connect(lambda: self.guard(self.flush_csp))
         self.resize(1280, 900); self.car = self.track = self.skin = self.layout = self.weather = ""; self.mode, self.hour, self.opponents = "Practice", 13.0, 5
         self.grip, self.air, self.road, self.spawn = 100, 26, 32, ""
-        for key in ("car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn"):
+        self.minutes, self.laps = 60, 5
+        self.ai_level, self.ai_cars = 90, []
+        for key in ("ai_level", "ai_cars", "laps", "minutes", "car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn"):
             if key in kept: setattr(self, key, kept[key])
         self.skins, self.track_layouts = dict(kept.get("skins", {})), dict(kept.get("track_layouts", {}))
         if self.car and self.skin: self.skins.setdefault(self.car, self.skin)
         if self.track and self.layout: self.track_layouts.setdefault(self.track, self.layout)
         self.accent, self.wallpaper = str(kept.get("accent", "#c62f25")), str(kept.get("wallpaper", ""))
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", self.accent): self.accent = "#c62f25"
+        self.blur = int(kept.get("blur", 0))
         self.backdrop, self.backdrop_ready = QPixmap(self.wallpaper) if self.wallpaper else QPixmap(), None
         body = QSplitter(Qt.Horizontal); self.setCentralWidget(body); body.setChildrenCollapsible(False); body.setHandleWidth(12)
         side = QFrame(); side.setObjectName("side"); side.setMinimumWidth(200); side.setMaximumWidth(420); body.addWidget(side); nav = QVBoxLayout(side)
@@ -619,11 +630,11 @@ class ACContentManager(QMainWindow):
         nav.addStretch(); self.apply_theme(); self.show_page("Home")
 
     def save_state(self):
-        keys = ("car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn", "skins", "track_layouts")
+        keys = ("ai_level", "ai_cars", "laps", "minutes", "car", "track", "skin", "layout", "weather", "mode", "hour", "opponents", "grip", "air", "road", "spawn", "skins", "track_layouts")
         data = {key: getattr(self, key) for key in keys}
         data["root"], data["ui_size"] = self.ac_root, self.ui_size
         data["side_width"], data["list_width"] = self.side_width, self.list_width
-        data["accent"], data["wallpaper"] = self.accent, self.wallpaper
+        data["accent"], data["wallpaper"], data["blur"] = self.accent, self.wallpaper, self.blur
         try:  # write a temp file first, so a killed app cannot leave a half-written save
             temp = self.saved.with_name(self.saved.name + ".tmp")
             temp.write_text(json.dumps(data)); temp.replace(self.saved)
@@ -638,8 +649,12 @@ class ACContentManager(QMainWindow):
     def remembered(self, kind, name):
         return (self.skins if kind == "cars" else self.track_layouts).get(name, "")
 
+    def flush_csp(self):
+        for name in list(self.pending):
+            set_ini(cfg_dir() / "extension" / name, self.pending[name]); del self.pending[name]
+
     def closeEvent(self, event):
-        self.save_state(); super().closeEvent(event)
+        self.guard(self.flush_csp); self.save_state(); super().closeEvent(event)
 
     def apply_theme(self):
         shade = QColor(self.accent).darker(330).name()
@@ -652,6 +667,10 @@ class ACContentManager(QMainWindow):
         if self.backdrop.isNull(): return
         if self.backdrop_ready is None or self.backdrop_ready[0] != self.size():
             ready = self.backdrop.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            if self.blur:  # shrink, then stretch back
+                full, factor = ready.size(), 1 + self.blur / 5
+                small = ready.scaled(max(1, int(full.width() / factor)), max(1, int(full.height() / factor)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                ready = small.scaled(full, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             dim = QPainter(ready); dim.fillRect(ready.rect(), QColor(8, 10, 14, 150)); dim.end()  # keeps text readable
             self.backdrop_ready = (self.size(), ready)
         picture = self.backdrop_ready[1]; area = event.rect()
@@ -713,6 +732,12 @@ class ACContentManager(QMainWindow):
         box = card(outer)
         for text, job in (("UI Size", self.choose_ui_size), ("Theme", self.choose_theme), ("Game Folder", self.choose_folder), ("Capture logs", self.capture_logs)):
             self.button(box, text, job)
+        label = QLabel(f"Wallpaper blur intensity: {self.blur}%"); box.addWidget(label)
+        bar = SettingSlider(Qt.Horizontal); bar.setRange(0, 100); bar.setValue(self.blur); bar.setMinimumHeight(34); box.addWidget(bar)
+        def change(value):
+            self.blur, self.backdrop_ready = value, None
+            label.setText(f"Wallpaper blur intensity: {value}%"); self.update(); self.later.start(500)
+        bar.valueChanged.connect(change)
 
     def capture_logs(self):
         parts = [f"{APP_NAME} logs, {time.strftime('%Y-%m-%d %H:%M:%S')}",
@@ -762,7 +787,7 @@ class ACContentManager(QMainWindow):
         self.title.setText(name); self.subtitle.setText(SUBTITLES[name])
         if name in PAGES and name not in ("Controls", "Graphics"): self.settings_rows(card(box), PAGES[name])
         else: getattr(self, "page_" + name.lower().replace(" ", "_"))(box)
-        box.addStretch()
+        if name != "Home": box.addStretch()  # Home cards use the full height
         old = self.stack.widget(index); self.stack.removeWidget(old); old.deleteLater()
         self.stack.insertWidget(index, page); self.stack.setCurrentIndex(index)
         for n, b in self.buttons.items(): b.setChecked(n == name)
@@ -858,6 +883,17 @@ class ACContentManager(QMainWindow):
         foes = QSpinBox(); foes.setRange(1, 23); foes.setValue(self.opponents); foes.setPrefix("Race opponents: ")
         foes.valueChanged.connect(lambda v: self.choose("opponents", v)); modes.addWidget(foes)
         foes.setVisible(self.mode == "Race")
+        laps = QSpinBox(); laps.setRange(1, 100); laps.setValue(self.laps); laps.setPrefix("Race laps: ")
+        laps.valueChanged.connect(lambda v: self.choose("laps", v)); modes.addWidget(laps)
+        laps.setVisible(self.mode == "Race"); group.buttonClicked.connect(lambda b: laps.setVisible(b.text() == "Race"))
+        level = QSpinBox(); level.setRange(70, 100); level.setValue(self.ai_level); level.setPrefix("AI strength: "); level.setSuffix(" %")
+        level.valueChanged.connect(lambda v: self.choose("ai_level", v)); modes.addWidget(level)
+        rivals = QPushButton(); modes.addWidget(rivals)
+        def label(): rivals.setText(f"AI cars: {len(self.ai_cars)} picked" if self.ai_cars else "AI cars: same as mine")
+        rivals.clicked.connect(lambda _=False: self.guard(lambda: (self.pick_ai_cars(), label()))); label()
+        for w in (level, rivals):
+            w.setVisible(self.mode in ("Race", "Drag"))
+            group.buttonClicked.connect(lambda b, w=w: w.setVisible(b.text() in ("Race", "Drag")))
         group.buttonClicked.connect(lambda b: foes.setVisible(b.text() == "Race"))
         sky = card(settings, "Time and Weather", 1); grid = QGridLayout(); grid.setHorizontalSpacing(18); sky.addLayout(grid)
         def cell(n):
@@ -877,6 +913,14 @@ class ACContentManager(QMainWindow):
             def show(v, label=label, text=text, unit=unit): label.setText(f"{text}: {v}{unit}")
             def move(v, key=key, show=show): show(v); self.choose(key, v)
             bar.valueChanged.connect(move); show(bar.value()); c = cell(n); c.addWidget(label); c.addWidget(bar)
+        length = QWidget(); length.setObjectName("in"); across = QHBoxLayout(length); across.setContentsMargins(0,0,0,0)
+        hours, mins = QSpinBox(), QSpinBox(); hours.setRange(0, 24); mins.setRange(0, 59); mins.setSingleStep(5)
+        hours.setSuffix(" h"); mins.setSuffix(" min"); hours.setValue(self.minutes // 60); mins.setValue(self.minutes % 60)
+        across.addWidget(QLabel("Session length")); across.addWidget(hours, 1); across.addWidget(mins, 1); modes.addWidget(length)
+        def timed(*_): self.choose("minutes", min(1440, max(1, hours.value() * 60 + mins.value())))
+        hours.valueChanged.connect(timed); mins.valueChanged.connect(timed)
+        length.setVisible(self.mode not in ("Race", "Drag"))
+        group.buttonClicked.connect(lambda b: length.setVisible(b.text() not in ("Race", "Drag")))
         modes.addWidget(QLabel("Spawn point"))
         line, spawns, points = QHBoxLayout(), QButtonGroup(sky), {}; line.setSpacing(8); modes.addLayout(line)
         for text, value in (("Pit", "PIT"), ("Hotlap start", "HOTLAP_START"), ("Start line", "START")):
@@ -1053,6 +1097,19 @@ class ACContentManager(QMainWindow):
         found.append(("Proton fix file inside this app", self._fix_package_dll() is not None))
         return found
 
+    def pick_ai_cars(self):
+        dialog = QDialog(self); dialog.setWindowTitle("AI cars"); dialog.resize(600, 500)
+        dialog.setStyleSheet("QDialog{background:#1c1d22}")
+        box = QVBoxLayout(dialog); box.addWidget(QLabel("Tick the cars the AI can drive. None ticked: same as yours."))
+        names = QListWidget(); box.addWidget(names); QScroller.grabGesture(names.viewport(), QScroller.TouchGesture)
+        for car in folders(self.game() / "content/cars"):
+            item = QListWidgetItem(display_name(self.game(), "cars", car)); item.setData(Qt.UserRole, car)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable); item.setCheckState(Qt.Checked if car in self.ai_cars else Qt.Unchecked); names.addItem(item)
+        ok = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); box.addWidget(ok); ok.accepted.connect(dialog.accept); ok.rejected.connect(dialog.reject)
+        if dialog.exec():
+            items = [names.item(i) for i in range(names.count())]
+            self.choose("ai_cars", [x.data(Qt.UserRole) for x in items if x.checkState() == Qt.Checked])
+
     def launch(self):
         self.save_state()
         game, car, track, mode = self.game(), self.car, self.track, self.mode
@@ -1062,17 +1119,21 @@ class ACContentManager(QMainWindow):
         spawn = self.spawn or {"Hot Lap": "HOTLAP_START", "Race": "START", "Drag": "START"}.get(mode, "PIT")
         hour = self.hour if self.csp_installed_now() else min(max(self.hour, 8.0), 18.0)
         values = {("RACE", "MODEL"): car, ("RACE", "SKIN"): self.skin, ("RACE", "TRACK"): track, ("RACE", "CONFIG_TRACK"): self.layout,
-            ("RACE", "CARS"): cars, ("RACE", "RACE_LAPS"): 5, ("CAR_0", "MODEL"): "-", ("CAR_0", "SKIN"): self.skin,
+            ("RACE", "CARS"): cars, ("RACE", "RACE_LAPS"): self.laps, ("CAR_0", "MODEL"): "-", ("CAR_0", "SKIN"): self.skin,
             ("SESSION_0", "NAME"): mode, ("SESSION_0", "TYPE"): kind, ("SESSION_0", "SPAWN_SET"): spawn,
-            ("SESSION_0", "DURATION_MINUTES"): 0 if mode == "Race" else 60, ("SESSION_0", "LAPS"): 5 if mode == "Race" else 0,
+            ("SESSION_0", "DURATION_MINUTES"): 0 if mode == "Race" else 60 if mode == "Drag" else self.minutes, ("SESSION_0", "LAPS"): self.laps if mode == "Race" else 0,
             ("LIGHTING", "SUN_ANGLE"): (hour - 13) * 16,
             ("TEMPERATURE", "AMBIENT"): self.air, ("TEMPERATURE", "ROAD"): self.road,
             ("DYNAMIC_TRACK", "SESSION_START"): self.grip, ("DYNAMIC_TRACK", "RANDOMNESS"): 0,
             ("DYNAMIC_TRACK", "SESSION_TRANSFER"): 100, ("DYNAMIC_TRACK", "LAP_GAIN"): 132}
+        rivals = [c for c in self.ai_cars if (game / "content/cars" / c).is_dir()] or [car]
         for n in range(1, cars):
-            for key, value in (("MODEL", car), ("SKIN", self.skin), ("AI_LEVEL", 90), ("DRIVER_NAME", f"AI {n}")): values[(f"CAR_{n}", key)] = value
+            model = rivals[(n - 1) % len(rivals)]
+            skins = folders(game / "content/cars" / model / "skins")
+            skin = self.skin if model == car else skins[(n - 1) % len(skins)] if skins else ""
+            for key, value in (("MODEL", model), ("SKIN", skin), ("AI_LEVEL", self.ai_level), ("DRIVER_NAME", f"AI {n}")): values[(f"CAR_{n}", key)] = value
         if self.weather: values[("WEATHER", "NAME")] = self.weather
-        set_ini(cfg_dir() / "race.ini", values)
+        drop_extra_sessions(cfg_dir() / "race.ini"); set_ini(cfg_dir() / "race.ini", values)
         for name, changes in getattr(self, "pending", {}).items(): set_ini(cfg_dir() / "extension" / name, changes)
         getattr(self, "pending", {}).clear()
         if not (game / "steam_appid.txt").exists(): (game / "steam_appid.txt").write_text("244210")
@@ -1167,10 +1228,7 @@ class ACContentManager(QMainWindow):
         if not hasattr(self, "pending"): self.pending = {}
         names = sorted(p.name for p in base.glob("*.ini"))
         files = QComboBox(); files.addItems(names); files.setCurrentText(getattr(self, "csp_file", names[0] if names else ""))
-        top = card(outer); bar = QHBoxLayout(); top.addLayout(bar)
-        def save_all():
-            for name, values in self.pending.items(): set_ini(mine / name, values)
-            QMessageBox.information(self, APP_NAME, "CSP settings saved." if self.pending else "Nothing changed."); self.pending.clear()
+        bar = QHBoxLayout()
         def export():
             name = files.currentText()
             if not name: raise RuntimeError("No CSP settings file to export.")
@@ -1183,7 +1241,10 @@ class ACContentManager(QMainWindow):
                 merged.set(sec, key, value)
             with open(path, "w", encoding="utf-8") as out: merged.write(out, space_around_delimiters=False)
             QMessageBox.information(self, APP_NAME, "Exported " + path)
-        self.button(bar, "Save CSP settings", save_all, True); self.button(bar, "Import", self.import_csp_settings); self.button(bar, "Export INI", export)
+        self.button(bar, "Import", self.import_csp_settings, True)
+        def undo():
+            self.load_csp_preset("Before last import"); self.show_page("CSP Settings")
+        self.button(bar, "Undo last import", undo); self.button(bar, "Export INI", export)
         self.button(bar, "Reset CSP settings", self.reset_csp_settings)
         saved = self.header
         presets = QComboBox(); presets.addItem("Select a preset..."); presets.addItems(self.csp_presets())
@@ -1199,11 +1260,13 @@ class ACContentManager(QMainWindow):
             self.pending.clear(); self.save_csp_preset(name); self.show_page("CSP Settings")
         self.button(saved, "Save as preset", create_preset)
         saved.setAlignment(saved.itemAt(saved.count() - 1).widget(), Qt.AlignTop)
-        def keep(name, sec, key, value): self.pending.setdefault(name, {})[(sec, key)] = value
+        def keep(name, sec, key, value): self.pending.setdefault(name, {})[(sec, key)] = value; self.csp_later.start(500)
         def current(name, sec, key, default):
             return self.pending.get(name, {}).get((sec, key), read_cached(mine / name).get(sec, key, fallback=default)) or ""
+        card(outer).addLayout(bar)
         split = QSplitter(Qt.Horizontal); split.setChildrenCollapsible(False); split.setHandleWidth(12); card(outer, stretch=1).addWidget(split)
-        modules = QListWidget(); modules.setSpacing(3); modules.setWordWrap(False); QScroller.grabGesture(modules.viewport(), QScroller.TouchGesture)
+        version = clean(read_cached(base / "data_manifest.ini").get("VERSION", "SHADERS_PATCH", fallback=""))
+        modules = QListWidget(); modules.setObjectName("mods"); modules.setSpacing(3); modules.setWordWrap(False); QScroller.grabGesture(modules.viewport(), QScroller.TouchGesture)
         column = QWidget(); column.setObjectName("in"); column.setMinimumWidth(260); left = QVBoxLayout(column); left.setContentsMargins(0,0,0,0); split.addWidget(column); search = QLineEdit(); search.setPlaceholderText("Search settings..."); search.setMinimumWidth(0)
         left.addWidget(search); left.addWidget(modules, 1)
         search.textChanged.connect(lambda t: [modules.item(i).setHidden(t.strip().lower() not in modules.item(i).data(Qt.UserRole + 1)) for i in range(modules.count())])
@@ -1232,7 +1295,7 @@ class ACContentManager(QMainWindow):
                 ticks[name] = tick
             tick.setFixedWidth(56)
             title = QLabel(module_name(base / name)); title.setWordWrap(True); title.setMinimumWidth(1); title.setAttribute(Qt.WA_TransparentForMouseEvents)
-            across.addWidget(tick); across.addWidget(title, 1); modules.setItemWidget(item, line)
+            across.addWidget(title, 1); across.addWidget(tick); modules.setItemWidget(item, line)
         modules.setMinimumHeight(260)
 
         def note(form, text):
@@ -1248,6 +1311,7 @@ class ACContentManager(QMainWindow):
             defaults, notes, comments = read_cached(base / name), csp_notes(base / name), csp_comments(base / name)
             about = next((x for x in defaults.sections() if x == "\u2139"), None)
             head = QLabel(module_name(base / name)); head.setWordWrap(True); head.setStyleSheet("font-size:22px;font-weight:bold"); form.addRow(head)
+            if version: note(form, "CSP " + version)
             if about:
                 for key in ("FULLNAME", "SHORT_DESCRIPTION", "DESCRIPTION"):
                     if defaults.get(about, key, fallback=None): note(form, defaults.get(about, key))
@@ -1290,7 +1354,9 @@ class ACContentManager(QMainWindow):
                             limits = slider_range(comments.get((sec, key)), clean(default or ""))
                             if limits: w = slider_widget(limits, value, put)
                             else: w = QLineEdit(value); w.textEdited.connect(put)
-                        form.addRow(label if 0 < len(label) <= 50 else key.replace("_", " ").capitalize(), w)
+                        row = QFrame(); row.setObjectName("opt"); across = QHBoxLayout(row); across.setContentsMargins(14, 8, 14, 8)
+                        text = QLabel(label if 0 < len(label) <= 50 else key.replace("_", " ").capitalize()); text.setWordWrap(True); text.setMinimumWidth(1)
+                        across.addWidget(text, 2); across.addWidget(w, 0 if isinstance(w, QCheckBox) else 3); form.addRow(row)
                         hint = tip or (notes.get((sec, key), "") if not comments.get((sec, key)) else label if len(label) > 50 else "")
                         if hint: note(form, hint)
             def plugin(spec):  # "SECTION/KEY, extension/state/lua/group/{0}__settings.ini"
@@ -1334,6 +1400,7 @@ class ACContentManager(QMainWindow):
         """Keep a copy of every CSP settings file under a name."""
         name = re.sub(r'[<>:"/\\|?*]', "_", name).strip(" .")
         if not name: raise RuntimeError("Type a name for the preset.")
+        self.flush_csp()
         folder = cfg_dir() / "csp_presets" / name
         shutil.rmtree(folder, ignore_errors=True); folder.mkdir(parents=True)
         for f in (cfg_dir() / "extension").glob("*.ini"): shutil.copy2(f, folder / f.name)
@@ -1352,9 +1419,9 @@ class ACContentManager(QMainWindow):
     def apply_csp_ini(self, filename, data):
         """Merge an imported .ini into the CSP settings file it belongs to and return that file's name."""
         text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
-        lines = text.splitlines()
+        lines = [x.strip() for x in text.splitlines()]
         while lines and not lines[0].lstrip().startswith("["): lines.pop(0)  # text above the first section breaks parsing
-        new = configparser.ConfigParser(strict=False, interpolation=None, allow_no_value=True, inline_comment_prefixes=(";",))
+        new = configparser.ConfigParser(strict=False, interpolation=None, allow_no_value=True, delimiters=("=",), inline_comment_prefixes=(";",))
         new.optionxform = str; new.read_string("\n".join(lines))
         values = {(s, k): v for s in new.sections() for k, v in new.items(s) if v is not None}
         if not values: raise RuntimeError(f"{filename} has no settings in it.")
@@ -1383,23 +1450,34 @@ class ACContentManager(QMainWindow):
             else:  # any other name: send each setting to the one module that has it
                 configs = {f.name: read_ini(f) for f in known.values()}
                 for (sec, key), value in values.items():
-                    owners = [n for n, c in configs.items() if c.has_option(sec, key)]
+                    owners = [n for n, c in configs.items() if any(x.lower() == sec.lower() and c.has_option(x, k) for x in c.sections() for k, _ in c.items(x) if k.lower() == key.lower())]
                     if len(owners) == 1: groups.setdefault(owners[0], {})[(sec, key)] = value
                     else: skipped.append(f"{sec} {key}")
         if not groups: raise RuntimeError(f"No installed CSP module uses the settings in {filename}.")
         folder.mkdir(parents=True, exist_ok=True)
+        switched_off = []
         for name, items in groups.items():
+            config = read_ini(known[name.lower()])
+            spelling = {(a.lower(), b.lower()): (a, b) for a in config.sections() for b, _ in config.items(a)}
+            items = {spelling.get((a.lower(), b.lower()), (a, b)): v for (a, b), v in items.items()}
+            groups[name] = items
             if full:  # a full preset replaces the module; anything it leaves out goes back to default
                 old = folder / name
                 if old.exists(): shutil.copy2(old, str(old) + ".bak"); old.unlink()
             if items: set_ini(folder / name, items)
             getattr(self, "pending", {}).pop(name, None)
+            saved = read_ini(folder / name)
+            if any(clean(saved.get(a, b, fallback="")) != clean(v) for (a, b), v in items.items()):
+                raise RuntimeError(f"{name} could not be saved correctly.")
+            if not is_on(saved.get("BASIC", "ENABLED", fallback=config.get("BASIC", "ENABLED", fallback="1"))):
+                switched_off.append(name)
         self.csp_file = sorted(groups)[0]
         result = ", ".join(sorted(groups)) if len(groups) < 4 else f"{len(groups)} CSP modules"
         for key, what in (("CONTROLLER", "weather-controllers"), ("IMPLEMENTATION", "weather")):
             wanted = clean(groups.get("weather_fx.ini", {}).get(("BASIC", key), ""))
             if wanted and not (self.game() / "extension" / what / wanted).is_dir():
                 result += f"\nWARNING: this preset needs \"{wanted}\" in extension/{what}, which is not installed. The game may render black. Install it (e.g. Pure) or pick another in Weather FX."
+        if switched_off: result += "\nSwitched off, so no effect in game until enabled: " + ", ".join(switched_off)
         if skipped: result += f"\n{filename}: {len(skipped)} settings NOT applied, e.g. " + ", ".join(skipped[:4])
         return result
 
@@ -2212,9 +2290,9 @@ def main():
     app = QApplication(sys.argv); app.setStyle("Fusion"); font = app.font(); font.setFamilies(["Segoe UI", "Tahoma", "Arial"]); app.setFont(font); app.setStyleSheet(STYLE + check_style()); glider = SmoothWheel(app); app.installEventFilter(glider)
     try: scope_csp_override(False)
     except OSError: pass
-    window = ACContentManager(); window.showFullScreen()
+    window = ACContentManager(); window.showMaximized()
     window.warm_up()
-    QShortcut(QKeySequence("F11"), window, lambda: window.showNormal() if window.isFullScreen() else window.showFullScreen())
+    QShortcut(QKeySequence("F11"), window, lambda: window.showMaximized() if window.isFullScreen() else window.showFullScreen())
     return app.exec()
 
 if __name__ == "__main__":
