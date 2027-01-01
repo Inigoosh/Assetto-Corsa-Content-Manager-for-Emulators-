@@ -14,6 +14,7 @@ from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QColor, QPixmap, QIntValidator, QConicalGradient, QRadialGradient
 from PySide6.QtCore import qInstallMessageHandler, QAbstractAnimation, QEasingCurve, QObject, QPoint, QPointF, QVariantAnimation
 import math
+import track_skins
 from PySide6.QtWidgets import *
 
 APP_NAME = "Assetto Corsa Content Manager"
@@ -62,7 +63,11 @@ def picture_of(path, height):
     else: label.setText("No preview")
     return label
 
+ACCENTS = {"Red": "#c62f25", "Blue": "#1f6fd1", "Green": "#23884a", "Orange": "#d9661a", "Purple": "#7b45c4", "Pink": "#c4306f", "Teal": "#128a8a"}
 VERSIONS = ["0.2.11", "0.3.1", "0.3.0", "0.2.10", "0.2.9", "0.2.8", "0.2.7", "0.2.4", "0.1.79"]
+CSP_NOTES = {"0.2.11": ("Recommended", "The stable pick"), "0.3.1": ("Latest, untested", "Newest release"),
+    "0.3.0": ("Buggy", "Marked as having bugs"), "0.2.10": ("Buggy", "Marked as having bugs"), "0.2.9": ("Buggy", "Marked as having bugs"),
+    "0.2.8": ("Buggy", "Marked as having bugs"), "0.2.7": ("Untested", "Not confirmed as stable")}
 # file, section, key, label, lowest, highest, suggested
 PAGES = {
  "Graphics": [("video.ini",*r) for r in [("VIDEO","WIDTH","Width",640,3840,1280),("VIDEO","HEIGHT","Height",360,2160,720),
@@ -495,11 +500,16 @@ class Preview(QWidget):
         self.fit(); self.update()
 
     flex = False
+    wide = False
     trim = False
-    crop = True  # Settings: fill the card, or show the whole picture
+    crop = False  # always show the whole picture
 
     def fit(self):  # box height follows the picture's own shape
         if self.flex: return
+        if self.wide:  # Home: every box is 16:9, the shape of the game's preview pictures
+            height = min(round(self.width() * 9 / 16), max(160, self.window().height() - 535))  # keep Launch on screen
+            if height != self.height(): self.setFixedHeight(height)
+            return
         ratio = self.picture.height() / self.picture.width() if not self.picture.isNull() else 9 / 16
         height = max(120, min(self.limit, round(self.width() * ratio)))
         if height != self.height(): self.setFixedHeight(height)
@@ -520,7 +530,7 @@ class Preview(QWidget):
     def paintEvent(self, event):
         paint = QPainter(self)
         if self.picture.isNull(): paint.setPen(Qt.gray); paint.drawText(self.rect(), Qt.AlignCenter, "No preview"); return
-        sharp = self.devicePixelRatioF(); size = self.picture.size().scaled(self.size() * sharp, Qt.KeepAspectRatioByExpanding if self.fill and Preview.crop else Qt.KeepAspectRatio)
+        sharp = self.devicePixelRatioF(); size = self.picture.size().scaled(self.size() * sharp, Qt.KeepAspectRatioByExpanding if self.fill and self.crop else Qt.KeepAspectRatio)
         if self.ready is None or self.ready.size() != size:
             self.ready = self.picture.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation); self.ready.setDevicePixelRatio(sharp)
         paint.drawPixmap(round((self.width() - size.width() / sharp) / 2), round((self.height() - size.height() / sharp) / 2), self.ready)
@@ -660,7 +670,6 @@ class ACContentManager(QMainWindow):
         self.accent, self.wallpaper = str(kept.get("accent", "#c62f25")), str(kept.get("wallpaper", ""))
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", self.accent): self.accent = "#c62f25"
         self.blur = int(kept.get("blur", 0))
-        Preview.crop = bool(kept.get("fill_previews", True))
         self.backdrop, self.backdrop_ready = QPixmap(self.wallpaper) if self.wallpaper else QPixmap(), None
         body = QSplitter(Qt.Horizontal); self.setCentralWidget(body); body.setChildrenCollapsible(False); body.setHandleWidth(12)
         side = QFrame(); side.setObjectName("side"); side.setMinimumWidth(200); side.setMaximumWidth(420); body.addWidget(side); nav = QVBoxLayout(side)
@@ -691,7 +700,6 @@ class ACContentManager(QMainWindow):
         data["root"], data["ui_size"] = self.ac_root, self.ui_size
         data["side_width"], data["list_width"] = self.side_width, self.list_width
         data["accent"], data["wallpaper"], data["blur"] = self.accent, self.wallpaper, self.blur
-        data["fill_previews"] = Preview.crop
         try:  # write a temp file first, so a killed app cannot leave a half-written save
             temp = self.saved.with_name(self.saved.name + ".tmp")
             temp.write_text(json.dumps(data)); temp.replace(self.saved)
@@ -743,11 +751,9 @@ class ACContentManager(QMainWindow):
             path = str(copy)
         self.wallpaper, self.backdrop, self.backdrop_ready = path, picture, None
 
-    def choose_theme(self):
-        choice, ok = QInputDialog.getItem(self, "Theme", "Change:", ["Accent colour", "Wallpaper", "Remove wallpaper", "Reset theme"], 0, False)
-        if not ok: return
+    def choose_theme(self, choice):
         if choice == "Accent colour":
-            colours = {"Red": "#c62f25", "Blue": "#1f6fd1", "Green": "#23884a", "Orange": "#d9661a", "Purple": "#7b45c4", "Pink": "#c4306f", "Teal": "#128a8a"}
+            colours = ACCENTS
             name, ok = QInputDialog.getItem(self, "Accent colour", "Colour:", list(colours) + ["Colour wheel..."], 0, False)
             if not ok: return
             if name in colours: self.accent = colours[name]
@@ -786,20 +792,31 @@ class ACContentManager(QMainWindow):
         except Exception as exc: log(traceback.format_exc()); QMessageBox.warning(self, APP_NAME, str(exc))
 
     def page_settings(self, outer):
-        box = card(outer)
-        for text, job in (("UI Size", self.choose_ui_size), ("Theme", self.choose_theme), ("Game Folder", self.choose_folder), ("Capture logs", self.capture_logs)):
-            self.button(box, text, job)
-        style = QPushButton(); box.addWidget(style)
-        def describe(): style.setText("Previews: fill the card" if Preview.crop else "Previews: whole picture")
-        def flip(_=False):
-            Preview.crop = not Preview.crop; describe(); self.later.start(100)
-        describe(); style.clicked.connect(flip)
-        label = QLabel(f"Wallpaper blur intensity: {self.blur}%"); box.addWidget(label)
-        bar = SettingSlider(Qt.Horizontal); bar.setRange(0, 100); bar.setValue(self.blur); bar.setMinimumHeight(34); box.addWidget(bar)
+        cols = QHBoxLayout(); cols.setSpacing(12); outer.addLayout(cols)
+        def row(box, name, value, *actions):
+            line = QHBoxLayout(); box.addLayout(line); text = QVBoxLayout(); text.setSpacing(1); line.addLayout(text, 1)
+            text.addWidget(QLabel(name)); now = QLabel(value); now.setWordWrap(True); now.setStyleSheet("color:#a9a9b5;font-size:14px"); text.addWidget(now)
+            for title, job in actions: self.button(line, title, job)
+        left = card(cols, "Appearance", 1)
+        colour = next((n for n, c in ACCENTS.items() if c.lower() == self.accent.lower()), self.accent)
+        size = self.ui_size if self.ui_size == "Auto" else f"{self.ui_size}%"
+        row(left, "UI size", size, ("Change", self.choose_ui_size))
+        row(left, "Theme colour", colour, ("Change", lambda: self.choose_theme("Accent colour")))
+        row(left, "Wallpaper", "Custom picture" if self.wallpaper else "None", ("Choose", lambda: self.choose_theme("Wallpaper")),
+            *([("Remove", lambda: self.choose_theme("Remove wallpaper"))] if self.wallpaper else []))
+        label = QLabel(f"Wallpaper blur: {self.blur}%"); left.addWidget(label)
+        bar = SettingSlider(Qt.Horizontal); bar.setRange(0, 100); bar.setValue(self.blur); bar.setMinimumHeight(34); left.addWidget(bar)
         def change(value):
             self.blur, self.backdrop_ready = value, None
-            label.setText(f"Wallpaper blur intensity: {value}%"); self.update(); self.later.start(500)
+            label.setText(f"Wallpaper blur: {value}%"); self.update(); self.later.start(500)
         bar.valueChanged.connect(change)
+        self.button(left, "Reset theme", lambda: self.choose_theme("Reset theme")); left.addStretch()
+        right = QVBoxLayout(); right.setSpacing(12); cols.addLayout(right, 1)
+        found = (self.game() / "acs.exe").is_file()
+        where = f"{self.ac_root}   \u2713 acs.exe found" if found else f"{self.ac_root}   acs.exe not found" if self.ac_root else "Not set"
+        row(card(right, "Game"), "Game folder", where, ("Change", self.choose_folder))
+        row(card(right, "Help"), "Logs", "Saved to your Download folder", ("Capture logs", self.capture_logs))
+        right.addStretch()
 
     def capture_logs(self):
         parts = [f"{APP_NAME} logs, {time.strftime('%Y-%m-%d %H:%M:%S')}",
@@ -974,9 +991,10 @@ class ACContentManager(QMainWindow):
             w.setVisible(self.mode in ("Race", "Drag"))
             group.buttonClicked.connect(lambda b, w=w: w.setVisible(b.text() in ("Race", "Drag")))
         group.buttonClicked.connect(lambda b: foes.setVisible(b.text() == "Race"))
-        sky = card(settings, "Time and Weather", 1); grid = QGridLayout(); grid.setHorizontalSpacing(18); sky.addLayout(grid)
+        sky = card(settings, "", 1); grid = QGridLayout(); grid.setHorizontalSpacing(18); sky.addLayout(grid)
+        head = QLabel("Time and Weather"); head.setStyleSheet("font-size:17px;font-weight:bold"); grid.addWidget(head, 0, 0, Qt.AlignTop)
         def cell(n):
-            column = QVBoxLayout(); column.setSpacing(2); grid.addLayout(column, n // 2, n % 2); return column
+            column = QVBoxLayout(); column.setSpacing(2); grid.addLayout(column, *{0: (1, 0), 2: (2, 0), 3: (1, 1), 4: (2, 1)}[n]); return column
         low, high = (0.0, 23.5) if self.csp_installed_now() else (8.0, 18.0)
         clock = QLabel(); slider = QSlider(Qt.Horizontal); slider.setRange(int(low * 2), int(high * 2)); slider.setValue(int(min(max(self.hour, low), high) * 2))
         def show_time(v): clock.setText(f"Time: {v // 2:02d}:{(v % 2) * 30:02d}")
@@ -985,7 +1003,7 @@ class ACContentManager(QMainWindow):
         weather = QComboBox(); fill_combo(weather, self.game(), "weather", folders(self.game() / "content/weather"))
         if self.weather: select(weather, self.weather)
         else: self.weather = weather.currentData() or ""
-        weather.currentIndexChanged.connect(lambda _: self.choose("weather", weather.currentData() or "")); c = cell(1); c.addWidget(QLabel("Weather")); c.addWidget(weather)
+        weather.currentIndexChanged.connect(lambda _: self.choose("weather", weather.currentData() or "")); c = QVBoxLayout(); c.setSpacing(2); c.addWidget(QLabel("Weather")); c.addWidget(weather); grid.addLayout(c, 0, 1)
 
         for n, (key, text, low, high, unit) in enumerate((("grip", "Grip", 80, 100, " %"), ("air", "Air temperature", 0, 36, " \u00b0C"), ("road", "Track temperature", 0, 60, " \u00b0C")), 2):
             label, bar = QLabel(), QSlider(Qt.Horizontal); bar.setRange(low, high); bar.setValue(getattr(self, key))
@@ -1009,11 +1027,17 @@ class ACContentManager(QMainWindow):
         group.buttonClicked.connect(lambda b: mark(b.text())); mark(self.mode)
         modes.addStretch()
 
-        row = settings_row = QHBoxLayout(); box.insertLayout(0, row); box.setStretch(0, 1)  # previews get the spare height only
-        plan = Preview(0); plan.flex, plan.crop, plan.trim = True, False, True; plan.setMinimumSize(120, 120); plan.setMaximumHeight(16777215); plan.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        row = settings_row = QHBoxLayout(); box.insertLayout(0, row)
+        plan = Preview(0); plan.flex, plan.crop, plan.trim = True, False, True; plan.setMinimumHeight(120); plan.setMaximumHeight(16777215); plan.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        side = card(row, "Track Layout", 1); side.addWidget(plan, 1)
         for kind, title, attr, sub in (("cars", "Select Car", "car", "skin"), ("tracks", "Select Track", "track", "layout")):
-            panel = card(row, title, 1); shot = Preview(0); shot.flex = True; shot.setMinimumHeight(120); shot.setMaximumHeight(16777215); shot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding); panel.addWidget(shot, 1)
-            main, extra = QComboBox(), QComboBox(); pickers = QHBoxLayout(); panel.addLayout(pickers); pickers.addWidget(main, 1); pickers.addWidget(extra, 1)
+            panel = card(row, title, 1); shot = Preview(0); shot.wide, shot.crop = True, False; panel.addWidget(shot); panel.addStretch()
+            main, extra = QComboBox(), QComboBox(); pickers = QVBoxLayout(); panel.insertLayout(panel.count() - 1, pickers); pickers.addWidget(main, 1)
+            skins = None
+            if kind == "cars": pickers.addWidget(extra, 1)
+            else:  # layout sits under the map; track skins take its old place
+                side.addWidget(extra); skins = QPushButton(); skins.setObjectName("mode"); pickers.addWidget(skins, 1)
+                skins.clicked.connect(lambda _=False, m=main, b=skins: self.guard(lambda: self.pick_track_skins(m.currentData() or "", b)))
             fill_combo(main, self.game(), kind, folders(self.game() / "content" / kind))
             select(main, getattr(self, attr))
             def draw(_=None, kind=kind, attr=attr, sub=sub, main=main, extra=extra, shot=shot):
@@ -1023,18 +1047,42 @@ class ACContentManager(QMainWindow):
                 if kind == "tracks":
                     ui = self.game() / "content/tracks" / name / "ui"
                     plan.show_path(next((p for p in (ui / variant / "outline.png", ui / "outline.png") if name and p.is_file()), None))
-            def fill(_=None, kind=kind, attr=attr, main=main, extra=extra, draw=draw):
+            def fill(_=None, kind=kind, attr=attr, main=main, extra=extra, draw=draw, skins=skins):
                 name = main.currentData() or ""; keep = self.remembered(kind, name)
                 if name: setattr(self, attr, name)
                 extra.blockSignals(True); extra.clear()
                 options = folders(self.game() / "content/cars" / name / "skins") if kind == "cars" and name else self.layouts(name) if kind == "tracks" else []
                 fill_combo(extra, self.game(), kind, options, name); select(extra, keep)
                 extra.blockSignals(False); extra.setVisible(extra.count() > 0); draw()
+                if skins: self.label_track_skins(name, skins)
             main.currentIndexChanged.connect(fill); extra.currentIndexChanged.connect(draw); fill()
 
-        card(settings_row, "Track Layout", 1).addWidget(plan, 1)
+        settings_row.addItem(settings_row.takeAt(0))  # Track Layout goes last
+        for n in range(3):  # three equal cards, however long the names in their lists are
+            settings_row.itemAt(n).widget().setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred); settings_row.setStretch(n, 1)
         row = QHBoxLayout(); box.addLayout(row)
         go = QPushButton("\u25b6  Launch Assetto Corsa"); go.setObjectName("launch"); go.clicked.connect(lambda _=False: self.guard(self.launch)); row.addWidget(go, 2)
+
+    def label_track_skins(self, track, button):
+        folder = self.game() / "content/tracks" / track
+        found = track_skins.available(folder) if track else []
+        on = [x for x in track_skins.active(folder) if x in dict(found)] if found else []
+        button.setEnabled(bool(found))
+        button.setText(f"Track skins: {len(on)} on" if on else "Track skins: off" if found else "No track skins")
+
+    def pick_track_skins(self, track, button):
+        folder = self.game() / "content/tracks" / track
+        dialog = QDialog(self); dialog.setWindowTitle("Track skins"); dialog.resize(480, 420); box = QVBoxLayout(dialog)
+        listing = QListWidget(); box.addWidget(listing); on = track_skins.active(folder)
+        for ident, name in track_skins.available(folder):
+            item = QListWidgetItem(name, listing); item.setData(Qt.UserRole, ident)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable); item.setCheckState(Qt.Checked if ident in on else Qt.Unchecked)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); box.addWidget(buttons)
+        buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject)
+        if dialog.exec() != QDialog.Accepted: return
+        items = [listing.item(n) for n in range(listing.count())]
+        track_skins.apply(folder, [x.data(Qt.UserRole) for x in items if x.checkState() == Qt.Checked])
+        self.label_track_skins(track, button)
 
     def page_contents(self, box):
         row = QHBoxLayout(); box.addLayout(row)
@@ -1265,15 +1313,26 @@ class ACContentManager(QMainWindow):
         scope_csp_override(False); self.show_page("CSP")
 
     def page_csp(self, outer):
-        box = card(outer, "Custom Shaders Patch")
-        if not (self.game() / "acs.exe").is_file(): box.addWidget(QLabel("Set the game folder first.")); return
-        color, text = self.csp_status(); line = QHBoxLayout(); box.addLayout(line)
-        label = QLabel(text); label.setWordWrap(True); label.setStyleSheet(f"color:{color};font-weight:bold"); line.addWidget(label, 1)
-        if (self.game() / "dwrite.dll").is_file() or (self.game() / "extension").is_dir(): self.button(line, "Delete CSP", self.delete_csp, True)
+        top = card(outer)
+        if not (self.game() / "acs.exe").is_file(): top.addWidget(QLabel("Set the game folder first.")); return
+        color, text = self.csp_status(); installed = self.csp_installed_now()
+        line = QHBoxLayout(); line.setSpacing(18); top.addLayout(line)
+        badge = QLabel("\u2713" if installed else "!"); badge.setAlignment(Qt.AlignCenter); badge.setFixedSize(64, 64)
+        badge.setStyleSheet(f"color:{color};border:3px solid {color};border-radius:32px;font-size:32px;font-weight:bold"); line.addWidget(badge)
+        label = QLabel(text); label.setWordWrap(True); label.setStyleSheet("font-size:24px;font-weight:bold"); line.addWidget(label, 1)
         self.button(line, "Check again", lambda: self.show_page("CSP"))
-        version = QComboBox(); version.addItems(VERSIONS); box.addWidget(version)
+        if (self.game() / "dwrite.dll").is_file() or (self.game() / "extension").is_dir(): self.button(line, "Delete CSP", self.delete_csp, True)
         if not hasattr(self, "csp_state"): self.csp_state = {"text": "", "done": True, "refresh": False}
         state = self.csp_state  # kept on the window so leaving the page does not lose a download
+        if installed and state["done"]: state["refresh"] = False; return  # versions come back after Delete CSP
+        box = card(outer); grid = QGridLayout(); grid.setSpacing(10); box.addLayout(grid); tiles = QButtonGroup(top.parentWidget())
+        go = QPushButton(); go.setObjectName("launch")
+        def choose(v): self.csp_pick = v; go.setText(f"Install CSP {v}")
+        for n, v in enumerate(VERSIONS):
+            tag, about = CSP_NOTES.get(v, ("Older", "Earlier release"))
+            b = QPushButton(f"{v}   {tag}\n{about}"); b.setObjectName("mode"); b.setCheckable(True); b.setMinimumHeight(76)
+            tiles.addButton(b); grid.addWidget(b, n // 3, n % 3); b.clicked.connect(lambda _=False, v=v: choose(v))
+            if v == getattr(self, "csp_pick", VERSIONS[0]): b.setChecked(True); choose(v)
         def work(v, game):
             try:
                 def fetch(scheme):
@@ -1282,8 +1341,10 @@ class ACContentManager(QMainWindow):
                 except OSError: response = fetch("http")
                 data = io.BytesIO()
                 with response as source:
+                    total = int(source.headers.get("Content-Length") or 0)
                     while chunk := source.read(262144):
-                        data.write(chunk); state["text"] = f"Downloading: {data.tell() >> 20} MB"
+                        data.write(chunk); state["text"] = f"Downloading {v}: {data.tell() >> 20} MB"
+                        state["percent"] = data.tell() * 100 // total if total else -1
                 with zipfile.ZipFile(data) as package:
                     if "dwrite.dll" not in package.namelist(): raise ValueError("That download is not a CSP package.")
                     state["text"] = "Extracting..."; package.extractall(game)
@@ -1293,9 +1354,13 @@ class ACContentManager(QMainWindow):
             except Exception as exc:
                 state["text"] = f"Download failed: {exc}"
             state["done"] = True
-        status = QLabel(state["text"]); status.setWordWrap(True); timer = QTimer(status)
+        bar = QProgressBar(); bar.setTextVisible(False); bar.setFixedHeight(12); box.addWidget(bar)
+        status = QLabel(); status.setWordWrap(True); timer = QTimer(status)
+        def show():
+            status.setText(state["text"]); busy = not state["done"]; percent = state.get("percent", -1)
+            bar.setVisible(busy); bar.setRange(0, 100 if percent >= 0 else 0); bar.setValue(max(percent, 0)); go.setEnabled(not busy)
         def poll():
-            status.setText(state["text"])
+            show()
             if state["done"]:
                 timer.stop()
                 if state["refresh"]: state["refresh"] = False; self.show_page("CSP")
@@ -1303,9 +1368,9 @@ class ACContentManager(QMainWindow):
         if not state["done"] or state["refresh"]: timer.start(300)
         def start():
             if not state["done"]: return
-            state.update(text="Connecting...", done=False); timer.start(300)
-            threading.Thread(target=work, args=(version.currentText(), self.game()), daemon=True).start()
-        self.button(box, "Download and install", start, True); box.addWidget(status)
+            state.update(text="Connecting...", done=False, percent=-1); show(); timer.start(300)
+            threading.Thread(target=work, args=(self.csp_pick, self.game()), daemon=True).start()
+        go.clicked.connect(lambda _=False: self.guard(start)); box.addWidget(go); box.addWidget(status); show()
 
     def page_csp_settings(self, outer):
         base, mine = self.game() / "extension/config", cfg_dir() / "extension"
