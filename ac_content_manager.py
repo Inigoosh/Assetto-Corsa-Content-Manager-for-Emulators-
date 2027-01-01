@@ -95,6 +95,37 @@ def read_ini(path):
     except (OSError, configparser.Error): pass
     return c
 
+def folders(path):
+    return sorted(p.name for p in path.iterdir() if p.is_dir()) if path.is_dir() else []
+
+KEY_NAMES = {8:"Backspace",9:"Tab",13:"Enter",16:"Shift",17:"Ctrl",18:"Alt",32:"Space",33:"Page Up",34:"Page Down",35:"End",36:"Home",45:"Insert",46:"Delete",160:"Left Shift",161:"Right Shift",162:"Left Ctrl",163:"Right Ctrl",**{112+i:f"F{i+1}" for i in range(12)},**{96+i:f"Num {i}" for i in range(10)},37:"Left",38:"Up",39:"Right",40:"Down"}
+
+def _o(*pairs): return [(str(a), str(b)) for a, b in pairs]
+
+V, G = "video.ini", "graphics.ini"
+
+V, G = "video.ini", "graphics.ini"
+
+GFX = {
+ "Display": [(V,"VIDEO","FULLSCREEN","Full screen","c",1,None),(V,"VIDEO","VSYNC","V-Sync","c",0,None),(V,"VIDEO","TRIPLE_BUFFER","Triple buffering","c",0,None)],
+ "Quality": [(V,"VIDEO","AASAMPLES","MSAA","o",2,_o(("Off",1),("2x",2),("4x",4),("8x",8))),(V,"VIDEO","ANISOTROPIC","Anisotropic","o",8,_o(("Off",0),("2x",2),("4x",4),("8x",8),("16x",16))),
+  (V,"VIDEO","SHADOW_MAP_SIZE","Shadows","o",1024,_o(("Off",-1),("512",512),("1024",1024),("2048",2048),("4096",4096))),(V,"ASSETTOCORSA","WORLD_DETAIL","World detail","s",2,(0,5)),
+  (V,"ASSETTOCORSA","RENDER_DISTANCE","Render distance (m)","s",5000,(0,1000000)),(V,"EFFECTS","FXAA","FXAA","c",0,None),(V,"EFFECTS","SMOKE","Smoke","s",1,(0,5)),
+  (V,"EFFECTS","MOTION_BLUR","Motion blur","s",0,(0,12)),(V,"SATURATION","LEVEL","Saturation","s",100,(0,200))],
+ "Post-processing": [(V,"POST_PROCESS","ENABLED","Enable post-processing","c",0,None),(V,"POST_PROCESS","QUALITY","Quality","s",0,(0,5)),(V,"POST_PROCESS","GLARE","Glare","s",0,(0,5)),
+  (V,"POST_PROCESS","DOF","Depth of field","s",0,(0,5)),(V,"POST_PROCESS","RAYS_OF_GOD","Rays of god","c",0,None),(V,"POST_PROCESS","HEAT_SHIMMER","Heat shimmer","c",0,None)],
+ "Reflections": [(V,"MIRROR","HQ","HQ mirrors","c",0,None),(V,"MIRROR","SIZE","Mirrors","o",256,_o(("Off",0),("256",256),("512",512),("1024",1024))),
+  (V,"CUBEMAP","SIZE","Reflection resolution","o",512,_o(("Off",0),("256",256),("512",512),("1024",1024),("2048",2048))),(V,"CUBEMAP","FACES_PER_FRAME","Cubemap faces per frame","s",1,(0,6)),
+  (V,"CUBEMAP","FARPLANE","Cubemap farplane (m)","s",300,(0,5000))],
+ "In-car": [(V,"ASSETTOCORSA","HIDE_ARMS","Hide arms","c",0,None),(V,"ASSETTOCORSA","HIDE_STEER","Hide steering wheel","c",0,None),(V,"ASSETTOCORSA","LOCK_STEER","Lock steering animation","c",0,None)],
+ "Advanced": [(G,"DX11","MAXIMUM_FRAME_LATENCY","Max frame latency (0 = auto)","s",0,(0,6)),(G,"DX11","SKYBOX_REFLECTION_GAIN","Skybox reflection (1 = 100%)","s",1.0,(0.0,3.0)),
+  (G,"DX11","MIP_LOD_BIAS","Mip LOD bias","s",0.0,(-4.0,0.0))],
+}
+
+SIZE_SPECS = [(V,"VIDEO","WIDTH","Width","t",1280,None),(V,"VIDEO","HEIGHT","Height","t",720,None),(V,"VIDEO","REFRESH","Refresh","t",60,None)]
+
+ALL_GFX = SIZE_SPECS + [x for rows in GFX.values() for x in rows] + [(V,"POST_PROCESS","FILTER","PP filter","o","default",None)]
+
 _INI = {}
 
 def read_cached(path):
@@ -421,8 +452,7 @@ def csp_info(path):
     stamp = path.stat().st_mtime_ns
     if _CSP_CACHE.get(path, (None,))[0] != stamp:
         data = read_cached(path)
-        default = None if always_on(path) else data.get("BASIC", "ENABLED", fallback=None)
-        if default is not None: default = "1" if is_on(default) else "0"
+        default = "1" if is_on(data.get("BASIC", "ENABLED", fallback=None) or "1") else "0"
         words = [path.stem, path.stem.replace("_", " "), module_name(path)] + [k.replace("_", " ") for sec in data.sections() for k, _ in data.items(sec)]
         _CSP_CACHE[path] = (stamp, default, " ".join(words).lower())
     return _CSP_CACHE[path][1:]
@@ -1284,19 +1314,16 @@ class ACContentManager(QMainWindow):
             default, words = csp_info(base / name)
             item.setData(Qt.UserRole + 1, words); item.setSizeHint(QSize(0, 66)); modules.addItem(item)
             line = QWidget(); line.setObjectName("row"); across = QHBoxLayout(line); across.setContentsMargins(6, 0, 8, 0); across.setSpacing(8)
-            if default is None:  # CSP gives this module no working off switch
-                tick = QLabel("always\non"); tick.setAlignment(Qt.AlignCenter); tick.setStyleSheet("color:#8a8a98;font-size:11px")
-                tick.setAttribute(Qt.WA_TransparentForMouseEvents)
-            else:
-                tick = TapBox(); tick.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
-                tick.setChecked(is_on(current(name, "BASIC", "ENABLED", default)))
-                tick.toggled.connect(lambda on, n=name: keep(n, "BASIC", "ENABLED", "1" if on else "0"))
-                tick.clicked.connect(lambda _, n=name: QTimer.singleShot(0, lambda: show(n)) if n == self.csp_file else None)
-                ticks[name] = tick
+            tick = TapBox(); tick.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+            tick.setChecked(is_on(current(name, "BASIC", "ENABLED", default)))
+            tick.toggled.connect(lambda on, n=name: keep(n, "BASIC", "ENABLED", "1" if on else "0"))
+            tick.clicked.connect(lambda _, n=name: QTimer.singleShot(0, lambda: show(n)) if n == self.csp_file else None)
+            ticks[name] = tick
             tick.setFixedWidth(56)
             title = QLabel(module_name(base / name)); title.setWordWrap(True); title.setMinimumWidth(1); title.setAttribute(Qt.WA_TransparentForMouseEvents)
             across.addWidget(title, 1); across.addWidget(tick); modules.setItemWidget(item, line)
         modules.setMinimumHeight(260)
+        bar.addWidget(QLabel(f"{len(names)} modules"))
 
         def note(form, text):
             label = QLabel(text.replace("/", "/\u200b").replace("%", "%\u200b")); label.setMinimumWidth(1); label.setWordWrap(True); label.setTextFormat(Qt.PlainText); label.setStyleSheet("color:#a9a9b5;font-size:13px"); form.addRow(label)
@@ -1325,7 +1352,6 @@ class ACContentManager(QMainWindow):
                         if key.startswith("__PLUGIN_SETTINGS"):
                             plugin(default or ""); continue
                         if (sec, key) == ("BASIC", "ENABLED") and name == module:
-                            if always_on(base / name): continue
                             w = QCheckBox("Enabled"); w.setChecked(is_on(value))
                             def flip(on, n=name):
                                 keep(n, "BASIC", "ENABLED", "1" if on else "0")
@@ -1367,6 +1393,9 @@ class ACContentManager(QMainWindow):
                 schema = self.game() / folder / script / "settings.ini"
                 if folder and script and schema.is_file():
                     rows(target.removeprefix("extension/").replace("{0}", script), read_ini(schema), csp_notes(schema), csp_comments(schema))
+            if not defaults.has_option("BASIC", "ENABLED"):
+                box = QCheckBox("Enabled"); box.setChecked(ticks[module].isChecked())
+                box.toggled.connect(ticks[module].setChecked); ticks[module].toggled.connect(box.setChecked); form.addRow(box)
             rows(module, defaults, notes, comments)
             right.verticalScrollBar().setValue(0)
 
