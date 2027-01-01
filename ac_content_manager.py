@@ -112,17 +112,18 @@ V, G = "video.ini", "graphics.ini"
 V, G = "video.ini", "graphics.ini"
 
 GFX = {
- "Display": [(V,"VIDEO","FULLSCREEN","Full screen","c",1,None),(V,"VIDEO","VSYNC","V-Sync","c",0,None),(V,"VIDEO","TRIPLE_BUFFER","Triple buffering","c",0,None)],
- "Quality": [(V,"VIDEO","AASAMPLES","MSAA","o",2,_o(("Off",1),("2x",2),("4x",4),("8x",8))),(V,"VIDEO","ANISOTROPIC","Anisotropic","o",8,_o(("Off",0),("2x",2),("4x",4),("8x",8),("16x",16))),
+ "Display": [(V,"VIDEO","FULLSCREEN","Full screen","c",1,None),(V,"VIDEO","VSYNC","V-Sync","c",0,None),(V,"VIDEO","TRIPLE_BUFFER","Triple buffering","c",0,None),
+  (V,"VIDEO","FPS_CAP_MS","Frame cap (ms per frame, 0 = off)","s",0.0,(0.0,50.0))],
+ "Quality": [(V,"VIDEO","AAQUALITY","AA quality","s",0,(0,8)),(V,"VIDEO","DISABLE_LEGACY_HDR","Disable legacy HDR","c",0,None),(V,"VIDEO","AASAMPLES","MSAA","o",2,_o(("Off",1),("2x",2),("4x",4),("8x",8))),(V,"VIDEO","ANISOTROPIC","Anisotropic","o",8,_o(("Off",0),("2x",2),("4x",4),("8x",8),("16x",16))),
   (V,"VIDEO","SHADOW_MAP_SIZE","Shadows","o",1024,_o(("Off",-1),("512",512),("1024",1024),("2048",2048),("4096",4096))),(V,"ASSETTOCORSA","WORLD_DETAIL","World detail","s",2,(0,5)),
   (V,"ASSETTOCORSA","RENDER_DISTANCE","Render distance (m)","s",5000,(0,1000000)),(V,"EFFECTS","FXAA","FXAA","c",0,None),(V,"EFFECTS","SMOKE","Smoke","s",1,(0,5)),
   (V,"EFFECTS","MOTION_BLUR","Motion blur","s",0,(0,12)),(V,"SATURATION","LEVEL","Saturation","s",100,(0,200))],
  "Post-processing": [(V,"POST_PROCESS","ENABLED","Enable post-processing","c",0,None),(V,"POST_PROCESS","QUALITY","Quality","s",0,(0,5)),(V,"POST_PROCESS","GLARE","Glare","s",0,(0,5)),
   (V,"POST_PROCESS","DOF","Depth of field","s",0,(0,5)),(V,"POST_PROCESS","RAYS_OF_GOD","Rays of god","c",0,None),(V,"POST_PROCESS","HEAT_SHIMMER","Heat shimmer","c",0,None),(V,"POST_PROCESS","FXAA","FXAA (post-processing)","c",0,None)],
- "Reflections": [(V,"MIRROR","HQ","HQ mirrors","c",0,None),(V,"MIRROR","SIZE","Mirrors","o",256,_o(("Off",0),("256",256),("512",512),("1024",1024))),
+ "Reflections": [(V,"EFFECTS","RENDER_SMOKE_IN_MIRROR","Smoke in mirrors","c",0,None),(V,"MIRROR","HQ","HQ mirrors","c",0,None),(V,"MIRROR","SIZE","Mirrors","o",256,_o(("Off",0),("256",256),("512",512),("1024",1024))),
   (V,"CUBEMAP","SIZE","Reflection resolution","o",512,_o(("Off",0),("256",256),("512",512),("1024",1024),("2048",2048))),(V,"CUBEMAP","FACES_PER_FRAME","Cubemap faces per frame","s",1,(0,6)),
   (V,"CUBEMAP","FARPLANE","Cubemap farplane (m)","s",300,(0,5000))],
- "In-car": [(V,"ASSETTOCORSA","HIDE_ARMS","Hide arms","c",0,None),(V,"ASSETTOCORSA","HIDE_STEER","Hide steering wheel","c",0,None),(V,"ASSETTOCORSA","LOCK_STEER","Lock steering animation","c",0,None)],
+ "In-car": [(V,"CAMERA","MODE","Camera mode","o","DEFAULT",_o(("Default","DEFAULT"),("Triple screen","TRIPLE"))),(V,"ASSETTOCORSA","HIDE_ARMS","Hide arms","c",0,None),(V,"ASSETTOCORSA","HIDE_STEER","Hide steering wheel","c",0,None),(V,"ASSETTOCORSA","LOCK_STEER","Lock steering animation","c",0,None)],
  "Advanced": [(G,"DX11","MAXIMUM_FRAME_LATENCY","Max frame latency (0 = auto)","s",0,(0,6)),(G,"DX11","SKYBOX_REFLECTION_GAIN","Skybox reflection (1 = 100%)","s",1.0,(0.0,3.0)),
   (G,"DX11","MIP_LOD_BIAS","Mip LOD bias","s",0.0,(-4.0,0.0))],
 }
@@ -842,8 +843,8 @@ class ACContentManager(QMainWindow):
         box = QVBoxLayout(inner); box.setContentsMargins(0,12,0,0); box.setSpacing(12)
         self.title.setText(name); self.subtitle.setText(SUBTITLES[name])
         if name in PAGES and name not in ("Controls", "Graphics"): self.settings_rows(card(box), PAGES[name])
-        if name in MORE: self.more_settings(card(box, "More settings"), name)
-        else: getattr(self, "page_" + name.lower().replace(" ", "_"))(box)
+        build = getattr(self, "page_" + name.lower().replace(" ", "_"), None)
+        if build: build(box)  # the normal page; Assists and Audio have only the rows above
         if name != "Home": box.addStretch()  # Home cards use the full height
         old = self.stack.widget(index); self.stack.removeWidget(old); old.deleteLater()
         self.stack.insertWidget(index, page); self.stack.setCurrentIndex(index)
@@ -1755,7 +1756,9 @@ class ACContentManager(QMainWindow):
         picker = top.itemAtPosition(0, 1).widget()
         picker.currentIndexChanged.connect(lambda _: QTimer.singleShot(0, lambda: self.show_page("Controls")))
         device = picker.currentData()
-        bindings, feel = self.tabs(box, ["Key Bindings", "Sensitivity"])
+        wheel_tabs = ["Wheel setup", "Wheel buttons", "Force feedback"] if device == "WHEEL" else []
+        bindings, feel, *wheel = self.tabs(box, ["Key Bindings", "Sensitivity"] + wheel_tabs)
+        pads = "-1|A|B|X|Y|LSHOULDER|RSHOULDER|DPAD_UP|DPAD_DOWN|DPAD_LEFT|DPAD_RIGHT|BACK".split("|")
         bindings.addWidget(QLabel("Tap a box, then press a key. Esc cancels."))
         key = lambda label, section, name="KEY", default="-1": (label, section, name, default)
         pick = lambda text: [key(*item.split(":")) for item in text.split(",")]
@@ -1781,6 +1784,11 @@ class ACContentManager(QMainWindow):
                 for i, (label, section, name, default) in enumerate(part):
                     b = KeyButton(cfg_dir() / "controls.ini", section, name, default); b.setFixedWidth(190)
                     grid.addWidget(QLabel(label), i, 0); grid.addWidget(b, i, 1)
+                    if device == "X360" and section != "KEYBOARD":  # gamepad button beside the key
+                        pad = QComboBox(); now = read_ini(cfg_dir() / "controls.ini").get(section, "XBOXBUTTON", fallback="-1") or "-1"
+                        pad.addItems(pads if now in pads else [now] + pads); pad.setCurrentText(now)
+                        pad.currentTextChanged.connect(lambda v, s=section: self.guard(lambda: set_ini(cfg_dir() / "controls.ini", {(s, "XBOXBUTTON"): v})))
+                        grid.addWidget(pad, i, 2)
                 column.addStretch()
         sets = {
             "KEYBOARD": ("KEYBOARD", [("STEERING_SPEED", "Steering speed", .1, 5.0, 1.75), ("STEERING_OPPOSITE_DIRECTION_SPEED", "Counter-steer speed", .1, 8.0, 2.5),
@@ -1799,7 +1807,20 @@ class ACContentManager(QMainWindow):
             self.quick(extras, 0, "Mouse steering", "controls.ini", "KEYBOARD", "MOUSE_STEER", onoff, "0")
             self.quick(extras, 1, "Mouse gas and brake", "controls.ini", "KEYBOARD", "MOUSE_ACCELERATOR_BRAKE", onoff, "0")
         section, rows = sets.get(device, sets["KEYBOARD"])
-        self.settings_rows(feel, [("controls.ini", section, *row) for row in rows])
+        self.settings_rows(feel, [("controls.ini", section, *row) for row in rows]
+            + [r for r in MORE["Controls"] if r[1] == "ADVANCED"])
+        if not wheel: return
+        setup, buttons, ffb = wheel
+        unique = list({(r[0], r[1], r[2]): r for r in MORE["Controls"] if r[1] != "ADVANCED"}.values())
+        effects = [r for r in unique if r[0] == "ff_post_process.ini" or r[1].startswith("FF_")]
+        presses = [r for r in unique if r not in effects and (r[2] == "BUTTON" or (r[2] == "JOY" and "button" in r[3] or "wheel device" in r[3]))]
+        self.settings_rows(setup, [r for r in unique if r not in effects and r not in presses])
+        self.settings_rows(buttons, presses)
+        grid = QGridLayout(); ffb.addLayout(grid)
+        self.quick(grid, 0, "FFB curve type", "ff_post_process.ini", "HEADER", "TYPE", [("Gamma", "GAMMA"), ("LUT", "LUT")], "GAMMA")
+        luts = sorted(p.name for p in cfg_dir().glob("*.lut"))
+        if luts: self.quick(grid, 1, "LUT file", "ff_post_process.ini", "LUT", "CURVE", [(n, n) for n in luts], luts[0])
+        self.settings_rows(ffb, effects)
 
     def font_zip(self):
         if not (self.game() / "acs.exe").is_file(): raise RuntimeError("Set the game folder first.")
