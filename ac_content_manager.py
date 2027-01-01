@@ -1609,12 +1609,15 @@ class ACContentManager(QMainWindow):
                     else: skipped.append(f"{sec} {key}")
         if not groups: raise RuntimeError(f"No installed CSP module uses the settings in {filename}.")
         folder.mkdir(parents=True, exist_ok=True)
-        switched_off = []
+        switched_off, kept_on = [], False
         for name, items in groups.items():
             config = read_ini(known[name.lower()])
             spelling = {(a.lower(), b.lower()): (a, b) for a in config.sections() for b, _ in config.items(a)}
             items = {spelling.get((a.lower(), b.lower()), (a, b)): v for (a, b), v in items.items()}
             groups[name] = items
+            if name.lower() == "lighting_fx.ini":  # CSP's LightingFX is meant to stay on, even if a preset says ENABLED=0
+                for spot, v in items.items():
+                    if spot[0].upper() == "BASIC" and spot[1].upper() == "ENABLED" and not is_on(v): items[spot], kept_on = "1", True
             if full:  # a full preset replaces the module; anything it leaves out goes back to default
                 old = folder / name
                 if old.exists(): shutil.copy2(old, str(old) + ".bak"); old.unlink()
@@ -1631,6 +1634,7 @@ class ACContentManager(QMainWindow):
             wanted = clean(groups.get("weather_fx.ini", {}).get(("BASIC", key), ""))
             if wanted and not (self.game() / "extension" / what / wanted).is_dir():
                 result += f"\nWARNING: this preset needs \"{wanted}\" in extension/{what}, which is not installed. The game may render black. Install it (e.g. Pure) or pick another in Weather FX."
+        if kept_on: result += f"\n{filename} had LightingFX off; it was kept on."
         if switched_off: result += "\nSwitched off, so no effect in game until enabled: " + ", ".join(switched_off)
         if skipped: result += f"\n{filename}: {len(skipped)} settings NOT applied, e.g. " + ", ".join(skipped[:4])
         return result
