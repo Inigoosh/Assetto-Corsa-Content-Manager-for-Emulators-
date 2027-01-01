@@ -445,7 +445,7 @@ _CSP_CACHE = {}
 
 def module_name(path):
     """The full name CSP gives a module, such as "Camera: Cockpit (Neck FX)"."""
-    return clean(read_cached(path).get("\u2139", "FULLNAME", fallback="")) or path.stem.replace("_", " ").title()
+    return path.stem.replace("_", " ").upper()  # same names and order as ACLauncher
 
 def csp_info(path):
     """(has a BASIC/ENABLED switch, its default, searchable text) for one CSP config."""
@@ -1308,7 +1308,7 @@ class ACContentManager(QMainWindow):
         QScroller.grabGesture(right.viewport(), QScroller.TouchGesture)
         ticks = {}
         # modules you can switch come first, "always on" ones last, each group A to Z by the name shown
-        names = sorted(names, key=lambda n: (csp_info(base / n)[0] is None, module_name(base / n).casefold()))
+        names = sorted(names, key=str.casefold)
         for name in names:
             item = QListWidgetItem(); item.setData(Qt.UserRole, name); item.setToolTip(name)
             default, words = csp_info(base / name)
@@ -1357,29 +1357,33 @@ class ACContentManager(QMainWindow):
                                 keep(n, "BASIC", "ENABLED", "1" if on else "0")
                                 ticks[n].setChecked(on)
                             w.toggled.connect(flip); form.addRow(w); continue
-                        label, tip, kind, data = csp_field(comments.get((sec, key)))
-                        if kind == "hidden":
-                            kind, tip = "", "Hidden by CSP, may do nothing in game. " + tip
+                        label, tip = "", ""
                         def put(v, a=sec, b=key): keep(name, a, b, v)
-                        folder = script_dir(comments.get((sec, key)))
-                        if folder:
-                            choices = [(x, clean(read_ini(self.game() / folder / x / "manifest.ini").get("ABOUT", "NAME", fallback="")) or x) for x in folders(self.game() / folder)]
-                            if value not in [x for x, _ in choices]: choices.append((value, f"{value} (NOT INSTALLED)"))
-                            w = QComboBox()
-                            for x, title_text in choices: w.addItem(title_text, x)
-                            w.setCurrentIndex(w.findData(value))
-                            def switch(_, box=w, f=put): f(box.currentData()); QTimer.singleShot(0, lambda: show(module))
-                            w.activated.connect(switch)
-                        elif kind == "choice":
-                            w = choice_widget(data, value, put)
-                        elif kind == "bool" or (not kind and value in ("0", "1")):
-                            yes, no = data or ("1", "0")
-                            w = QCheckBox(); w.setChecked(value.lower() == yes.lower())
-                            w.toggled.connect(lambda on, f=put, y=yes, n=no: f(y if on else n))
-                        else:
-                            limits = slider_range(comments.get((sec, key)), clean(default or ""))
-                            if limits: w = slider_widget(limits, value, put)
-                            else: w = QLineEdit(value); w.textEdited.connect(put)
+                        try:
+                            label, tip, kind, data = csp_field(comments.get((sec, key)))
+                            if kind == "hidden":
+                                kind, tip = "", "Hidden by CSP, may do nothing in game. " + tip
+                            folder = script_dir(comments.get((sec, key)))
+                            if folder:
+                                choices = [(x, clean(read_ini(self.game() / folder / x / "manifest.ini").get("ABOUT", "NAME", fallback="")) or x) for x in folders(self.game() / folder)]
+                                if value not in [x for x, _ in choices]: choices.append((value, f"{value} (NOT INSTALLED)"))
+                                w = QComboBox()
+                                for x, title_text in choices: w.addItem(title_text, x)
+                                w.setCurrentIndex(w.findData(value))
+                                def switch(_, box=w, f=put): f(box.currentData()); QTimer.singleShot(0, lambda: show(module))
+                                w.activated.connect(switch)
+                            elif kind == "choice":
+                                w = choice_widget(data, value, put)
+                            elif kind == "bool" or (not kind and value in ("0", "1")):
+                                yes, no = data or ("1", "0")
+                                w = QCheckBox(); w.setChecked(value.lower() == yes.lower())
+                                w.toggled.connect(lambda on, f=put, y=yes, n=no: f(y if on else n))
+                            else:
+                                limits = slider_range(comments.get((sec, key)), clean(default or ""))
+                                if limits: w = slider_widget(limits, value, put)
+                                else: w = QLineEdit(value); w.textEdited.connect(put)
+                        except Exception as exc:  # never let one setting hide the ones after it
+                            w = QLineEdit(value); w.textEdited.connect(put); tip = f"Shown as plain text: {exc}"
                         row = QFrame(); row.setObjectName("opt"); across = QHBoxLayout(row); across.setContentsMargins(14, 8, 14, 8)
                         text = QLabel(label if 0 < len(label) <= 50 else key.replace("_", " ").capitalize()); text.setWordWrap(True); text.setMinimumWidth(1)
                         across.addWidget(text, 2); across.addWidget(w, 0 if isinstance(w, QCheckBox) else 3); form.addRow(row)
@@ -1396,6 +1400,8 @@ class ACContentManager(QMainWindow):
             if not defaults.has_option("BASIC", "ENABLED"):
                 box = QCheckBox("Enabled"); box.setChecked(ticks[module].isChecked())
                 box.toggled.connect(ticks[module].setChecked); ticks[module].toggled.connect(box.setChecked); form.addRow(box)
+            total = sum(1 for sec in defaults.sections() if sec != about for key, _ in defaults.items(sec) if not key.lstrip("_").upper().startswith(("HINT", "PLUGIN")))
+            note(form, f"{total} settings in {module}")
             rows(module, defaults, notes, comments)
             right.verticalScrollBar().setValue(0)
 
