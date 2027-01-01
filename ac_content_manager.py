@@ -4,7 +4,7 @@ if "--session-watcher" in sys.argv[1:]:
     from session_watcher import main as _watch
     raise SystemExit(_watch([a for a in sys.argv[1:] if a != "--session-watcher"]))
 import functools
-from PySide6.QtGui import QImageReader
+from PySide6.QtGui import QImageReader, QRegion
 from PySide6.QtCore import QRectF, QSize, QUrl
 from PySide6.QtGui import QPainter, QPainterPath, QShortcut, QKeySequence
 import platform, time, traceback
@@ -488,9 +488,14 @@ class Preview(QWidget):
         super().__init__(); self.limit, self.picture, self.ready, self.fill = limit, QPixmap(), None, True; self.setMinimumWidth(200); self.setFixedHeight(min(limit, 260))
 
     def show_path(self, path):
-        self.picture = load_picture(str(path)) if path else QPixmap(); self.ready = None; self.fit(); self.update()
+        self.picture = load_picture(str(path)) if path else QPixmap(); self.ready = None
+        if self.trim and not self.picture.isNull() and self.picture.hasAlphaChannel():  # cut the empty border so every track fills the card
+            used = QRegion(self.picture.mask()).boundingRect()
+            if not used.isEmpty(): self.picture = self.picture.copy(used)
+        self.fit(); self.update()
 
     flex = False
+    trim = False
     crop = True  # Settings: fill the card, or show the whole picture
 
     def fit(self):  # box height follows the picture's own shape
@@ -912,11 +917,13 @@ class ACContentManager(QMainWindow):
                 if hi <= 2:
                     spin = AssistChoice(["Off", "Factory", "On"] if hi == 2 else ["Off", "On"], value)
                     if key == "ABS": label = "ABS"
-                grid.addWidget(QLabel(label), r, 0); grid.addWidget(spin, r, 1, Qt.AlignLeft)
+                half = (len(specs) + 1) // 2; side, line = divmod(r, half)  # two columns, so no scrolling
+                grid.addWidget(QLabel(label), line, side * 2); grid.addWidget(spin, line, side * 2 + 1, Qt.AlignLeft)
             else:
                 for col, w in enumerate((QLabel(label), slider, spin)): grid.addWidget(w, r, col)
             fields.append((file, sec, key, spin, spin.value()))
         grid.setColumnStretch(1, 1)
+        if specs and specs[0][0] == "assists.ini": grid.setColumnStretch(3, 1); grid.setHorizontalSpacing(24)
         def apply():
             changed = {}
             for file, sec, key, spin, before in fields:
@@ -1003,7 +1010,7 @@ class ACContentManager(QMainWindow):
         modes.addStretch()
 
         row = settings_row = QHBoxLayout(); box.insertLayout(0, row); box.setStretch(0, 1)  # previews get the spare height only
-        plan = Preview(0); plan.flex, plan.crop = True, False; plan.setMinimumSize(120, 120); plan.setMaximumHeight(16777215); plan.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        plan = Preview(0); plan.flex, plan.crop, plan.trim = True, False, True; plan.setMinimumSize(120, 120); plan.setMaximumHeight(16777215); plan.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         for kind, title, attr, sub in (("cars", "Select Car", "car", "skin"), ("tracks", "Select Track", "track", "layout")):
             panel = card(row, title, 1); shot = Preview(0); shot.flex = True; shot.setMinimumHeight(120); shot.setMaximumHeight(16777215); shot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding); panel.addWidget(shot, 1)
             main, extra = QComboBox(), QComboBox(); pickers = QHBoxLayout(); panel.addLayout(pickers); pickers.addWidget(main, 1); pickers.addWidget(extra, 1)
