@@ -78,6 +78,11 @@ PAGES = {
  "Audio": [("audio.ini","LEVELS",k,k.title(),0,1,1.0) for k in ("MASTER","ENGINE","TYRES","SURFACES","WIND")],
 }
 
+MORE = {"Graphics": [('video.ini', 'VIDEO', 'AAQUALITY', 'AA quality', 0, 8, 0), ('video.ini', 'VIDEO', 'FPS_CAP_MS', 'Frame cap (ms per frame, 0 = off)', 0.0, 50.0, 0.0), ('video.ini', 'VIDEO', 'DISABLE_LEGACY_HDR', 'Disable legacy HDR', 0, 1, 0), ('video.ini', 'EFFECTS', 'RENDER_SMOKE_IN_MIRROR', 'Smoke in mirrors', 0, 1, 0)],
+ "Controls": [('controls.ini', 'ADVANCED', 'COMBINE_WITH_KEYBOARD_CONTROL', 'Combine with keyboard (0/1)', 0, 1, 0), ('controls.ini', 'STEER', 'JOY', 'Wheel device number', -1, 15, -1), ('controls.ini', 'STEER', 'AXLE', 'Steering axis', -1, 31, -1), ('controls.ini', 'STEER', 'DEBOUNCING_MS', 'Button debounce (ms)', 0, 500, 50), ('controls.ini', 'FF_TWEAKS', 'MIN_FF', 'Minimum force', 0.0, 0.5, 0.05), ('controls.ini', 'FF_TWEAKS', 'CENTER_BOOST_GAIN', 'Centre boost gain', 0.0, 1.0, 0.0), ('controls.ini', 'FF_TWEAKS', 'CENTER_BOOST_RANGE', 'Centre boost range', 0.0, 1.0, 0.1), ('controls.ini', 'FF_ENHANCEMENT', 'CURBS', 'Kerb effect', 0.0, 2.0, 0.4), ('controls.ini', 'FF_ENHANCEMENT', 'ROAD', 'Road effect', 0.0, 2.0, 0.5), ('controls.ini', 'FF_ENHANCEMENT', 'SLIPS', 'Slip effect', 0.0, 2.0, 0.0), ('controls.ini', 'FF_ENHANCEMENT', 'ABS', 'ABS effect', 0.0, 2.0, 0.21), ('controls.ini', 'FF_ENHANCEMENT_2', 'UNDERSTEER', 'Understeer effect (0/1)', 0, 1, 0), ('controls.ini', 'FF_SKIP_STEPS', 'VALUE', 'Force feedback skip steps', 0, 8, 0), ('controls.ini', 'THROTTLE', 'JOY', 'Throttle device', -1, 15, -1), ('controls.ini', 'THROTTLE', 'AXLE', 'Throttle axis', -1, 31, -1), ('controls.ini', 'THROTTLE', 'MIN', 'Throttle axis min', -1.0, 1.0, -1.0), ('controls.ini', 'THROTTLE', 'MAX', 'Throttle axis max', -1.0, 1.0, 1.0), ('controls.ini', 'BRAKES', 'JOY', 'Brake device', -1, 15, -1), ('controls.ini', 'BRAKES', 'AXLE', 'Brake axis', -1, 31, -1), ('controls.ini', 'BRAKES', 'MIN', 'Brake axis min', -1.0, 1.0, -1.0), ('controls.ini', 'BRAKES', 'MAX', 'Brake axis max', -1.0, 1.0, 1.0), ('controls.ini', 'CLUTCH', 'JOY', 'Clutch device', -1, 15, -1), ('controls.ini', 'CLUTCH', 'AXLE', 'Clutch axis', -1, 31, -1), ('controls.ini', 'CLUTCH', 'MIN', 'Clutch axis min', -1.0, 1.0, -1.0), ('controls.ini', 'CLUTCH', 'MAX', 'Clutch axis max', -1.0, 1.0, 1.0), ('controls.ini', 'HANDBRAKE', 'JOY', 'Handbrake device', -1, 15, -1), ('controls.ini', 'HANDBRAKE', 'AXLE', 'Handbrake axis', -1, 31, -1), ('controls.ini', 'HANDBRAKE', 'MIN', 'Handbrake axis min', -1.0, 1.0, -1.0), ('controls.ini', 'HANDBRAKE', 'MAX', 'Handbrake axis max', -1.0, 1.0, 1.0), ('controls.ini', 'BRAKES', 'GAMMA', 'Brake gamma', 1.0, 4.0, 2.4), ('controls.ini', 'SHIFTER', 'ACTIVE', 'H-shifter on (0/1)', 0, 1, 0), ('controls.ini', 'SHIFTER', 'JOY', 'Shifter device', -1, 15, -1), ('controls.ini', 'SHIFTER', 'GEAR_1', 'Gear 1 button', -1, 128, -1), ('controls.ini', 'SHIFTER', 'GEAR_2', 'Gear 2 button', -1, 128, -1), ('controls.ini', 'SHIFTER', 'GEAR_3', 'Gear 3 button', -1, 128, -1), ('controls.ini', 'SHIFTER', 'GEAR_4', 'Gear 4 button', -1, 128, -1), ('controls.ini', 'SHIFTER', 'GEAR_5', 'Gear 5 button', -1, 128, -1), ('controls.ini', 'SHIFTER', 'GEAR_6', 'Gear 6 button', -1, 128, -1), ('controls.ini', 'SHIFTER', 'GEAR_7', 'Gear 7 button', -1, 128, -1), ('controls.ini', 'SHIFTER', 'GEAR_R', 'Gear R button', -1, 128, -1), ('controls.ini', 'GEARUP', 'JOY', 'Gear up wheel device', -1, 15, -1), ('controls.ini', 'GEARUP', 'BUTTON', 'Gear up wheel button', -1, 128, -1), ('controls.ini', 'GEARDN', 'JOY', 'Gear down wheel device', -1, 15, -1), ('controls.ini', 'GEARDN', 'BUTTON', 'Gear down wheel button', -1, 128, -1), ('controls.ini', 'HANDBRAKE', 'JOY', 'Handbrake wheel device', -1, 15, -1), ('controls.ini', 'HANDBRAKE', 'BUTTON', 'Handbrake wheel button', -1, 128, -1), ('controls.ini', 'DRS', 'JOY', 'DRS wheel device', -1, 15, -1), ('controls.ini', 'DRS', 'BUTTON', 'DRS wheel button', -1, 128, -1), ('controls.ini', 'KERS', 'JOY', 'KERS wheel device', -1, 15, -1), ('controls.ini', 'KERS', 'BUTTON', 'KERS wheel button', -1, 128, -1), ('controls.ini', 'BALANCEUP', 'JOY', 'Brake bias forward wheel device', -1, 15, -1), ('controls.ini', 'BALANCEUP', 'BUTTON', 'Brake bias forward wheel button', -1, 128, -1), ('controls.ini', 'BALANCEDN', 'JOY', 'Brake bias back wheel device', -1, 15, -1), ('controls.ini', 'BALANCEDN', 'BUTTON', 'Brake bias back wheel button', -1, 128, -1), ('controls.ini', 'STARTER', 'JOY', 'Starter wheel device', -1, 15, -1), ('controls.ini', 'STARTER', 'BUTTON', 'Starter wheel button', -1, 128, -1), ('controls.ini', 'ACTION_HEADLIGHTS', 'JOY', 'Headlights wheel device', -1, 15, -1), ('controls.ini', 'ACTION_HEADLIGHTS', 'BUTTON', 'Headlights wheel button', -1, 128, -1), ('controls.ini', 'ACTION_HORN', 'JOY', 'Horn wheel device', -1, 15, -1), ('controls.ini', 'ACTION_HORN', 'BUTTON', 'Horn wheel button', -1, 128, -1), ('controls.ini', 'ACTION_CHANGE_CAMERA', 'JOY', 'Camera wheel device', -1, 15, -1), ('controls.ini', 'ACTION_CHANGE_CAMERA', 'BUTTON', 'Camera wheel button', -1, 128, -1), ('controls.ini', 'GLANCELEFT', 'JOY', 'Look left wheel device', -1, 15, -1), ('controls.ini', 'GLANCELEFT', 'BUTTON', 'Look left wheel button', -1, 128, -1), ('controls.ini', 'GLANCERIGHT', 'JOY', 'Look right wheel device', -1, 15, -1), ('controls.ini', 'GLANCERIGHT', 'BUTTON', 'Look right wheel button', -1, 128, -1), ('controls.ini', 'GLANCEBACK', 'JOY', 'Look back wheel device', -1, 15, -1), ('controls.ini', 'GLANCEBACK', 'BUTTON', 'Look back wheel button', -1, 128, -1), ('controls.ini', 'ACTION_CELEBRATE', 'JOY', 'Celebrate wheel device', -1, 15, -1), ('controls.ini', 'ACTION_CELEBRATE', 'BUTTON', 'Celebrate wheel button', -1, 128, -1), ('controls.ini', 'ACTION_CLAIM', 'JOY', 'Claim wheel device', -1, 15, -1), ('controls.ini', 'ACTION_CLAIM', 'BUTTON', 'Claim wheel button', -1, 128, -1), ('ff_post_process.ini', 'HEADER', 'ENABLED', 'FFB post-processing (0/1)', 0, 1, 0), ('ff_post_process.ini', 'GAMMA', 'VALUE', 'FFB gamma', 0.1, 2.0, 0.5)]}
+PAGES["Assists"] += [('assists.ini', 'ASSISTS', 'AUTO_BLIP', 'Auto throttle blip', 0, 1, 1), ('assists.ini', 'ASSISTS', 'AUTO_BRAKE', 'Auto braking', 0, 1, 0), ('assists.ini', 'ASSISTS', 'VISUALDAMAGE', 'Visual damage', 0, 1, 1), ('assists.ini', 'ASSISTS', 'FUEL_RATE', 'Fuel consumption rate', 0.0, 5.0, 1.0), ('assists.ini', 'ASSISTS', 'TYRE_WEAR', 'Tyre wear rate', 0.0, 5.0, 1.0), ('assists.ini', 'ASSISTS', 'TYRE_BLANKETS', 'Tyre blankets', 0, 1, 0), ('assists.ini', 'ASSISTS', 'SLIPSTREAM', 'Slipstream effect', 0.0, 5.0, 1.0)]
+PAGES["Audio"] += [('audio.ini', 'LEVELS', 'OPPONENTS', 'Opponents', 0.0, 1.0, 0.8), ('audio.ini', 'LEVELS', 'MUSIC', 'Music', 0.0, 1.0, 0.5), ('audio.ini', 'LEVELS', 'UISOUNDS', 'Menu sounds', 0.0, 1.0, 0.7), ('audio.ini', 'LEVELS', 'DIRT_BOTTOM', 'Dirt under car', 0.0, 1.0, 1.0), ('audio.ini', 'SKIDS', 'ENTRY_POINT', 'Skid sound entry point', 0, 200, 100)]
+
 def cfg_dir():
     return Path.home() / "Documents" / "Assetto Corsa" / "cfg"
 
@@ -477,25 +482,39 @@ def load_picture(path):
     return QPixmap.fromImage(reader.read())
 
 class Preview(QWidget):
-    """Shows the whole picture, scaled from the original file, never cropped."""
+    """Fills its box edge to edge; tap to see the whole picture."""
     def __init__(self, limit):
-        super().__init__(); self.limit, self.picture, self.ready = limit, QPixmap(), None; self.setMinimumWidth(200); self.setFixedHeight(min(limit, 260))
+        super().__init__(); self.limit, self.picture, self.ready, self.fill = limit, QPixmap(), None, True; self.setMinimumWidth(200); self.setFixedHeight(min(limit, 260))
 
     def show_path(self, path):
         self.picture = load_picture(str(path)) if path else QPixmap(); self.ready = None; self.fit(); self.update()
 
+    flex = False
+    crop = True  # Settings: fill the card, or show the whole picture
+
     def fit(self):  # box height follows the picture's own shape
+        if self.flex: return
         ratio = self.picture.height() / self.picture.width() if not self.picture.isNull() else 9 / 16
         height = max(120, min(self.limit, round(self.width() * ratio)))
         if height != self.height(): self.setFixedHeight(height)
 
     def resizeEvent(self, event):
-        self.fit(); super().resizeEvent(event)
+        if self.fill: self.fit()
+        super().resizeEvent(event)
+
+    def mousePressEvent(self, event):
+        if not self.fill or self.picture.isNull(): return
+        dialog = QDialog(self.window()); dialog.setStyleSheet("QDialog{background:#000}")
+        box = QVBoxLayout(dialog); box.setContentsMargins(6, 6, 6, 6)
+        whole = Preview(10000); whole.fill = False; whole.picture = self.picture
+        whole.setMinimumHeight(120); whole.setMaximumHeight(16777215); box.addWidget(whole, 1)
+        close = QPushButton("Close"); close.clicked.connect(dialog.accept); box.addWidget(close)
+        dialog.resize(self.window().size()); dialog.exec()
 
     def paintEvent(self, event):
         paint = QPainter(self)
         if self.picture.isNull(): paint.setPen(Qt.gray); paint.drawText(self.rect(), Qt.AlignCenter, "No preview"); return
-        sharp = self.devicePixelRatioF(); size = self.picture.size().scaled(self.size() * sharp, Qt.KeepAspectRatio)
+        sharp = self.devicePixelRatioF(); size = self.picture.size().scaled(self.size() * sharp, Qt.KeepAspectRatioByExpanding if self.fill and Preview.crop else Qt.KeepAspectRatio)
         if self.ready is None or self.ready.size() != size:
             self.ready = self.picture.scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation); self.ready.setDevicePixelRatio(sharp)
         paint.drawPixmap(round((self.width() - size.width() / sharp) / 2), round((self.height() - size.height() / sharp) / 2), self.ready)
@@ -635,6 +654,7 @@ class ACContentManager(QMainWindow):
         self.accent, self.wallpaper = str(kept.get("accent", "#c62f25")), str(kept.get("wallpaper", ""))
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", self.accent): self.accent = "#c62f25"
         self.blur = int(kept.get("blur", 0))
+        Preview.crop = bool(kept.get("fill_previews", True))
         self.backdrop, self.backdrop_ready = QPixmap(self.wallpaper) if self.wallpaper else QPixmap(), None
         body = QSplitter(Qt.Horizontal); self.setCentralWidget(body); body.setChildrenCollapsible(False); body.setHandleWidth(12)
         side = QFrame(); side.setObjectName("side"); side.setMinimumWidth(200); side.setMaximumWidth(420); body.addWidget(side); nav = QVBoxLayout(side)
@@ -665,6 +685,7 @@ class ACContentManager(QMainWindow):
         data["root"], data["ui_size"] = self.ac_root, self.ui_size
         data["side_width"], data["list_width"] = self.side_width, self.list_width
         data["accent"], data["wallpaper"], data["blur"] = self.accent, self.wallpaper, self.blur
+        data["fill_previews"] = Preview.crop
         try:  # write a temp file first, so a killed app cannot leave a half-written save
             temp = self.saved.with_name(self.saved.name + ".tmp")
             temp.write_text(json.dumps(data)); temp.replace(self.saved)
@@ -762,6 +783,11 @@ class ACContentManager(QMainWindow):
         box = card(outer)
         for text, job in (("UI Size", self.choose_ui_size), ("Theme", self.choose_theme), ("Game Folder", self.choose_folder), ("Capture logs", self.capture_logs)):
             self.button(box, text, job)
+        style = QPushButton(); box.addWidget(style)
+        def describe(): style.setText("Previews: fill the card" if Preview.crop else "Previews: whole picture")
+        def flip(_=False):
+            Preview.crop = not Preview.crop; describe(); self.later.start(100)
+        describe(); style.clicked.connect(flip)
         label = QLabel(f"Wallpaper blur intensity: {self.blur}%"); box.addWidget(label)
         bar = SettingSlider(Qt.Horizontal); bar.setRange(0, 100); bar.setValue(self.blur); bar.setMinimumHeight(34); box.addWidget(bar)
         def change(value):
@@ -816,6 +842,7 @@ class ACContentManager(QMainWindow):
         box = QVBoxLayout(inner); box.setContentsMargins(0,12,0,0); box.setSpacing(12)
         self.title.setText(name); self.subtitle.setText(SUBTITLES[name])
         if name in PAGES and name not in ("Controls", "Graphics"): self.settings_rows(card(box), PAGES[name])
+        if name in MORE: self.more_settings(card(box, "More settings"), name)
         else: getattr(self, "page_" + name.lower().replace(" ", "_"))(box)
         if name != "Home": box.addStretch()  # Home cards use the full height
         old = self.stack.widget(index); self.stack.removeWidget(old); old.deleteLater()
@@ -847,6 +874,20 @@ class ACContentManager(QMainWindow):
         b = QPushButton(text); b.clicked.connect(lambda _=False: self.guard(job)); box.addWidget(b)
         if red: b.setObjectName(red if isinstance(red, str) else "blue")
         return b
+
+    def more_settings(self, box, name):
+        grid = QGridLayout(); box.addLayout(grid); grid.setColumnStretch(1, 1)
+        picks = [('video.ini', 'CAMERA', 'MODE', 'Camera mode', 'DEFAULT|TRIPLE')] if name == "Graphics" else [('ff_post_process.ini', 'HEADER', 'TYPE', 'FFB curve type', 'GAMMA|LUT')] + [("ff_post_process.ini", "LUT", "CURVE", "LUT file", "|".join(sorted(p.name for p in cfg_dir().glob("*.lut"))))]
+        if name == "Controls":
+            picks += [("controls.ini", sec, "XBOXBUTTON", label + " gamepad button", '-1|A|B|X|Y|LSHOULDER|RSHOULDER|DPAD_UP|DPAD_DOWN|DPAD_LEFT|DPAD_RIGHT|BACK') for sec, label in [('GEARUP', 'Gear up'), ('GEARDN', 'Gear down'), ('HANDBRAKE', 'Handbrake'), ('DRS', 'DRS'), ('KERS', 'KERS'), ('BALANCEUP', 'Brake bias forward'), ('BALANCEDN', 'Brake bias back'), ('STARTER', 'Starter'), ('ACTION_HEADLIGHTS', 'Headlights'), ('ACTION_HORN', 'Horn'), ('ACTION_CHANGE_CAMERA', 'Camera'), ('GLANCELEFT', 'Look left'), ('GLANCERIGHT', 'Look right'), ('GLANCEBACK', 'Look back'), ('ACTION_CELEBRATE', 'Celebrate'), ('ACTION_CLAIM', 'Claim')]]
+        for r, (file, sec, key, label, options) in enumerate(picks):
+            combo = QComboBox(); now = read_ini(cfg_dir() / file).get(sec, key, fallback="") or ""
+            values = [v for v in options.split("|") if v]
+            if now and now not in values: values.insert(0, now)
+            combo.addItems(values); combo.setCurrentText(now or (values[0] if values else ""))
+            combo.currentTextChanged.connect(lambda v, f=file, s=sec, k=key: self.guard(lambda: set_ini(cfg_dir() / f, {(s, k): v})))
+            grid.addWidget(QLabel(label), r, 0); grid.addWidget(combo, r, 1)
+        self.settings_rows(box, MORE[name])
 
     def settings_rows(self, box, specs):
         grid = QGridLayout(); grid.setVerticalSpacing(9); box.addLayout(grid); fields = []
@@ -960,9 +1001,10 @@ class ACContentManager(QMainWindow):
         group.buttonClicked.connect(lambda b: mark(b.text())); mark(self.mode)
         modes.addStretch()
 
-        row = QHBoxLayout(); box.insertLayout(0, row)
+        row = settings_row = QHBoxLayout(); box.insertLayout(0, row); box.setStretch(0, 1)  # previews get the spare height only
+        plan = Preview(0); plan.flex, plan.crop = True, False; plan.setMinimumSize(120, 120); plan.setMaximumHeight(16777215); plan.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         for kind, title, attr, sub in (("cars", "Select Car", "car", "skin"), ("tracks", "Select Track", "track", "layout")):
-            panel = card(row, title, 1); shot = Preview(max(150, QApplication.primaryScreen().availableSize().height() - 610)); panel.addWidget(shot)
+            panel = card(row, title, 1); shot = Preview(0); shot.flex = True; shot.setMinimumHeight(120); shot.setMaximumHeight(16777215); shot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding); panel.addWidget(shot, 1)
             main, extra = QComboBox(), QComboBox(); pickers = QHBoxLayout(); panel.addLayout(pickers); pickers.addWidget(main, 1); pickers.addWidget(extra, 1)
             fill_combo(main, self.game(), kind, folders(self.game() / "content" / kind))
             select(main, getattr(self, attr))
@@ -970,6 +1012,9 @@ class ACContentManager(QMainWindow):
                 name, variant = main.currentData() or "", extra.currentData() or ""
                 if name: setattr(self, sub, variant); self.remember(kind, name, variant)
                 shot.show_path(self.preview(kind, name, variant)); self.save_state()
+                if kind == "tracks":
+                    ui = self.game() / "content/tracks" / name / "ui"
+                    plan.show_path(next((p for p in (ui / variant / "outline.png", ui / "outline.png") if name and p.is_file()), None))
             def fill(_=None, kind=kind, attr=attr, main=main, extra=extra, draw=draw):
                 name = main.currentData() or ""; keep = self.remembered(kind, name)
                 if name: setattr(self, attr, name)
@@ -979,6 +1024,7 @@ class ACContentManager(QMainWindow):
                 extra.blockSignals(False); extra.setVisible(extra.count() > 0); draw()
             main.currentIndexChanged.connect(fill); extra.currentIndexChanged.connect(draw); fill()
 
+        card(settings_row, "Track Layout", 1).addWidget(plan, 1)
         row = QHBoxLayout(); box.addLayout(row)
         go = QPushButton("\u25b6  Launch Assetto Corsa"); go.setObjectName("launch"); go.clicked.connect(lambda _=False: self.guard(self.launch)); row.addWidget(go, 2)
 
