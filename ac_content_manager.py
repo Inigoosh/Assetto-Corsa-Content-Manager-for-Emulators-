@@ -118,7 +118,7 @@ GFX = {
   (V,"ASSETTOCORSA","RENDER_DISTANCE","Render distance (m)","s",5000,(0,1000000)),(V,"EFFECTS","FXAA","FXAA","c",0,None),(V,"EFFECTS","SMOKE","Smoke","s",1,(0,5)),
   (V,"EFFECTS","MOTION_BLUR","Motion blur","s",0,(0,12)),(V,"SATURATION","LEVEL","Saturation","s",100,(0,200))],
  "Post-processing": [(V,"POST_PROCESS","ENABLED","Enable post-processing","c",0,None),(V,"POST_PROCESS","QUALITY","Quality","s",0,(0,5)),(V,"POST_PROCESS","GLARE","Glare","s",0,(0,5)),
-  (V,"POST_PROCESS","DOF","Depth of field","s",0,(0,5)),(V,"POST_PROCESS","RAYS_OF_GOD","Rays of god","c",0,None),(V,"POST_PROCESS","HEAT_SHIMMER","Heat shimmer","c",0,None)],
+  (V,"POST_PROCESS","DOF","Depth of field","s",0,(0,5)),(V,"POST_PROCESS","RAYS_OF_GOD","Rays of god","c",0,None),(V,"POST_PROCESS","HEAT_SHIMMER","Heat shimmer","c",0,None),(V,"POST_PROCESS","FXAA","FXAA (post-processing)","c",0,None)],
  "Reflections": [(V,"MIRROR","HQ","HQ mirrors","c",0,None),(V,"MIRROR","SIZE","Mirrors","o",256,_o(("Off",0),("256",256),("512",512),("1024",1024))),
   (V,"CUBEMAP","SIZE","Reflection resolution","o",512,_o(("Off",0),("256",256),("512",512),("1024",1024),("2048",2048))),(V,"CUBEMAP","FACES_PER_FRAME","Cubemap faces per frame","s",1,(0,6)),
   (V,"CUBEMAP","FARPLANE","Cubemap farplane (m)","s",300,(0,5000))],
@@ -1756,27 +1756,32 @@ class ACContentManager(QMainWindow):
         picker.currentIndexChanged.connect(lambda _: QTimer.singleShot(0, lambda: self.show_page("Controls")))
         device = picker.currentData()
         bindings, feel = self.tabs(box, ["Key Bindings", "Sensitivity"])
-        columns = QHBoxLayout(); columns.setSpacing(28); bindings.addWidget(QLabel("Tap a box, then press a key. Esc cancels.")); bindings.addLayout(columns)
+        bindings.addWidget(QLabel("Tap a box, then press a key. Esc cancels."))
         key = lambda label, section, name="KEY", default="-1": (label, section, name, default)
-        groups = (
-            (("Driving", [key("Accelerate", "KEYBOARD", "GAS", "0x26"), key("Brake", "KEYBOARD", "BRAKE", "0x28"), key("Steer left", "KEYBOARD", "LEFT", "0x25"),
-                key("Steer right", "KEYBOARD", "RIGHT", "0x27"), key("Gear up", "GEARUP"), key("Gear down", "GEARDN"), key("Handbrake", "HANDBRAKE"), key("Starter", "STARTER")]),
-             ("Lights and car", [key("Headlights", "ACTION_HEADLIGHTS"), key("Flash headlights", "ACTION_HEADLIGHTS_FLASH"), key("Horn", "ACTION_HORN"), key("DRS", "DRS"), key("KERS", "KERS")]),
-             ("View", [key("Change camera", "ACTION_CHANGE_CAMERA"), key("Look left", "GLANCELEFT"), key("Look right", "GLANCERIGHT"), key("Look back", "GLANCEBACK")])),
-            (("Electronics", [key(label, section) for label, section in (("ABS up", "ABSUP"), ("ABS down", "ABSDN"), ("Traction up", "TCUP"), ("Traction down", "TCDN"),
-                ("Turbo up", "TURBOUP"), ("Turbo down", "TURBODN"), ("Engine brake up", "ENGINE_BRAKE_UP"), ("Engine brake down", "ENGINE_BRAKE_DN"), ("Brake bias forward", "BALANCEUP"),
-                ("Brake bias back", "BALANCEDN"), ("MGU-K delivery up", "MGUK_DELIVERY_UP"), ("MGU-K delivery down", "MGUK_DELIVERY_DN"), ("MGU-K recovery up", "MGUK_RECOVERY_UP"),
-                ("MGU-K recovery down", "MGUK_RECOVERY_DN"), ("MGU-H mode", "MGUH_MODE"))]),),
-        )
-        for group in groups:
-            column = QVBoxLayout(); columns.addLayout(column, 1)
-            for title, binds in group:
-                head = QLabel(title); head.setStyleSheet(f"color:{self.accent};font-weight:bold;font-size:19px"); column.addWidget(head)
+        pick = lambda text: [key(*item.split(":")) for item in text.split(",")]
+        keyboard = [key("Accelerate", "KEYBOARD", "GAS", "0x26"), key("Brake", "KEYBOARD", "BRAKE", "0x28"),
+                    key("Steer left", "KEYBOARD", "LEFT", "0x25"), key("Steer right", "KEYBOARD", "RIGHT", "0x27")]
+        groups = {
+            "Driving": keyboard + pick("Gear up:GEARUP,Gear down:GEARDN,Handbrake:HANDBRAKE,Starter:STARTER,Mouse steering:MOUSE_STEERING,Toggle AI:ACTIVATE_AI,Reset race:RESET_RACE"),
+            "Car": pick("ABS:ABS,ABS up:ABSUP,ABS down:ABSDN,Traction control:TRACTION_CONTROL,Traction up:TCUP,Traction down:TCDN,Turbo up:TURBOUP,Turbo down:TURBODN,"
+                        "Engine brake up:ENGINE_BRAKE_UP,Engine brake down:ENGINE_BRAKE_DN,Brake bias forward:BALANCEUP,Brake bias back:BALANCEDN,MGU-K delivery up:MGUK_DELIVERY_UP,"
+                        "MGU-K delivery down:MGUK_DELIVERY_DN,MGU-K recovery up:MGUK_RECOVERY_UP,MGU-K recovery down:MGUK_RECOVERY_DN,MGU-H mode:MGUH_MODE,DRS:DRS,KERS:KERS,"
+                        "Auto shifter:AUTO_SHIFTER,Headlights:ACTION_HEADLIGHTS,Flash headlights:ACTION_HEADLIGHTS_FLASH,Horn:ACTION_HORN"),
+            "View & UI": pick("Change camera:ACTION_CHANGE_CAMERA,Look left:GLANCELEFT,Look right:GLANCERIGHT,Look back:GLANCEBACK,Hide apps:HIDE_APPS,Ideal line:IDEAL_LINE,"
+                              "Driver names:DRIVER_NAMES,Show damage:SHOW_DAMAGE,Hide damage:HIDE_DAMAGE,Celebrate:ACTION_CELEBRATE,Claim:ACTION_CLAIM"),
+            "Replay": pick("Start replay:START_REPLAY,Pause replay:PAUSE_REPLAY,Fast forward:FFWD,Rewind:REV,Slow motion:SLOWMO,Next lap:NEXT_LAP,Previous lap:PREVIOUS_LAP,"
+                           "Player car:PLAYER_CAR,Next car:NEXT_CAR,Previous car:PREVIOUS_CAR"),
+        }
+        for layout, binds in zip(self.tabs(bindings, list(groups)), groups.values()):
+            columns = QHBoxLayout(); columns.setSpacing(28); layout.addLayout(columns)
+            half = (len(binds) + 1) // 2
+            for part in (binds[:half], binds[half:]):
+                column = QVBoxLayout(); columns.addLayout(column, 1)
                 grid = QGridLayout(); grid.setVerticalSpacing(8); grid.setColumnStretch(0, 1); column.addLayout(grid)
-                for i, (label, section, name, default) in enumerate(binds):
+                for i, (label, section, name, default) in enumerate(part):
                     b = KeyButton(cfg_dir() / "controls.ini", section, name, default); b.setFixedWidth(190)
                     grid.addWidget(QLabel(label), i, 0); grid.addWidget(b, i, 1)
-            column.addStretch()
+                column.addStretch()
         sets = {
             "KEYBOARD": ("KEYBOARD", [("STEERING_SPEED", "Steering speed", .1, 5.0, 1.75), ("STEERING_OPPOSITE_DIRECTION_SPEED", "Counter-steer speed", .1, 8.0, 2.5),
                 ("STEER_RESET_SPEED", "Return speed", .1, 5.0, 1.8), ("STEER_GAIN", "Speed sensitivity", 0.0, 1.0, .18), ("MINIMUM_STEERING", "Minimum steering", 0.0, 1.0, 0.0),
@@ -1784,8 +1789,15 @@ class ACContentManager(QMainWindow):
             "X360": ("X360", [("STEER_GAMMA", "Steering gamma", 1.0, 4.0, 2.0), ("STEER_FILTER", "Steering filter", 0.0, .99, .7), ("SPEED_SENSITIVITY", "Speed sensitivity", 0.0, 1.0, .1),
                 ("STEER_DEADZONE", "Deadzone", 0.0, .5, 0.0), ("STEER_SPEED", "Steering speed", 0.0, 1.0, .2), ("RUMBLE_INTENSITY", "Rumble", 0.0, 1.0, .5)]),
             "WHEEL": ("STEER", [("LOCK", "Steering lock (degrees)", 40, 1440, 900), ("SCALE", "Steering scale", .1, 2.0, 1.0), ("STEER_GAMMA", "Steering gamma", .5, 3.0, 1.0),
-                ("STEER_FILTER", "Steering filter", 0.0, .99, 0.0), ("SPEED_SENSITIVITY", "Speed sensitivity", 0.0, 1.0, 0.0), ("FF_GAIN", "Force feedback gain", 0.0, 2.0, 1.0), ("FILTER_FF", "Force feedback filter", 0.0, .99, 0.0)]),
+                ("STEER_FILTER", "Steering filter", 0.0, .99, 0.0), ("SPEED_SENSITIVITY", "Speed sensitivity", 0.0, 1.0, 0.0), ("FF_GAIN", "Force feedback gain", 0.0, 2.0, 1.0), ("FILTER_FF", "Force feedback filter", 0.0, .99, 0.0), ("FF_DAMPER", "Force feedback damper", 0.0, 1.0, 0.0)]),
         }
+        extras = QGridLayout(); feel.addLayout(extras)
+        onoff = [("Off", "0"), ("On", "1")]
+        if device == "X360":
+            self.quick(extras, 0, "Steering stick", "controls.ini", "X360", "STEER_THUMB", [("Left", "LEFT"), ("Right", "RIGHT")], "LEFT")
+        elif device != "WHEEL":
+            self.quick(extras, 0, "Mouse steering", "controls.ini", "KEYBOARD", "MOUSE_STEER", onoff, "0")
+            self.quick(extras, 1, "Mouse gas and brake", "controls.ini", "KEYBOARD", "MOUSE_ACCELERATOR_BRAKE", onoff, "0")
         section, rows = sets.get(device, sets["KEYBOARD"])
         self.settings_rows(feel, [("controls.ini", section, *row) for row in rows])
 
